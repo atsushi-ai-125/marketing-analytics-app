@@ -1,0 +1,57 @@
+# Python 仮想環境
+.venv/
+venv/
+env/
+ENV/
+.Python
+
+# Python キャッシュ・テスト・ビルド成果物
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+.coverage
+.coverage.*
+htmlcov/
+*.egg-info/
+.installed.cfg
+*.egg
+build/
+dist/
+
+# 認証情報・環境変数・シークレット
+.env
+.env.*
+!.env.example
+secrets/
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*credentials*.json
+*secret*.json
+service_account*.json
+client_secret*.json
+
+# プライベート領域（実データ・機密資料・ローカルメモ等）
+private/
+
+# ログ・一時ファイル
+*.log
+logs/
+*.tmp
+*.bak
+
+# OS・エディタ固有ファイル
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo
