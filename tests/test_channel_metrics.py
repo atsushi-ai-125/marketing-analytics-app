@@ -235,3 +235,37 @@ def test_real_dummy_data_dashboard_known_events(tmp_path: Path):
         res_b_late.platform_summary_df["platform"] == "Google広告"
     ].iloc[0]["cpa_platform"]
     assert g_late > g_early * 2.0  # 約1,331円 -> 約3,615円へ 2倍超悪化
+
+
+def test_missing_ad_day_only_returns_none_total_ad_cost():
+    """広告欠損日のみを選択したとき、全体サマリー総広告費が 0 補完されず None（欠損）になること。"""
+    term_row, ga4, ads, apps = _build_synthetic_fixture()
+
+    # 欠損日 2026-08-25 のみ選択 -> 総広告費は None、欠損日数は 1
+    res_only_missing = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads,
+        apps_full_df=apps,
+        start_date="2026-08-25",
+        end_date="2026-08-25",
+        selected_channels=None,
+        reference_date="2026-08-26",
+    )
+    assert res_only_missing.overall.total_ad_cost_jpy is None
+    assert res_only_missing.overall.ad_cost_missing_days == 1
+    assert res_only_missing.paid_cpa_daily_df["cpa_ga4"].isna().all()
+
+    # 欠損日を含む 3 日間 -> 広告費は取得済み合計 48,000 円、欠損日数は 1
+    res_full = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads,
+        apps_full_df=apps,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=None,
+        reference_date="2026-08-26",
+    )
+    assert res_full.overall.total_ad_cost_jpy == 48000
+    assert res_full.overall.ad_cost_missing_days == 1

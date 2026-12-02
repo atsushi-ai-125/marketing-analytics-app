@@ -12,11 +12,19 @@ DATASET_ADS_DAILY = "ads_daily"
 DATASET_APPLICATIONS_DAILY = "applications_daily"
 
 DATASET_LABELS: dict[str, str] = {
-    DATASET_COURSE_MASTER: "④ 講座目標マスタ (course_master)",
-    DATASET_GA4_DAILY: "① 流入・キーイベント GA4 (ga4_daily)",
-    DATASET_ADS_DAILY: "② 広告実績 (ads_daily)",
-    DATASET_APPLICATIONS_DAILY: "③ 申込実績 (applications_daily)",
+    DATASET_GA4_DAILY: "① 流入・キーイベント GA4",
+    DATASET_ADS_DAILY: "② 広告実績",
+    DATASET_APPLICATIONS_DAILY: "③ 申込実績",
+    DATASET_COURSE_MASTER: "④ 講座目標マスタ",
 }
+
+# 画面表示用の並び順（①→②→③→④）
+DATASET_DISPLAY_ORDER: tuple[str, ...] = (
+    DATASET_GA4_DAILY,
+    DATASET_ADS_DAILY,
+    DATASET_APPLICATIONS_DAILY,
+    DATASET_COURSE_MASTER,
+)
 
 # 同時取り込み時の優先順位（マスタを必ず先頭に処理する）
 INGESTION_ORDER: tuple[str, ...] = (
@@ -86,3 +94,21 @@ BADGE_MEASUREMENT_RATE = "【参考：GA4計測率】"
 LABEL_MISSING = "欠損（—）"
 LABEL_NOT_CALCULABLE = "算出不可（—）"
 LABEL_NOT_APPLICABLE = "対象外（—）"
+
+# グラフ配色マップ（全グラフ共通でチャネル・媒体の色を固定）
+# 有料チャネル＝暖色系、自然流入＝寒色系、Unassigned＝控えめなグレー
+CHANNEL_COLOR_MAP: dict[str, str] = {
+    "Paid Search": "#ea580c",
+    "Paid Social": "#db2777",
+    "Organic Search": "#1d4ed8",
+    "Organic Social": "#0d9488",
+    "Direct": "#4f46e5",
+    "Referral": "#0284c7",
+    "Unassigned": "#94a3b8",
+}
+
+PLATFORM_COLOR_MAP: dict[str, str] = {
+    "Google広告": "#ea580c",
+    "Meta広告": "#db2777",
+    "X広告": "#7c3aed",
+}

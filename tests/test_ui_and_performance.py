@@ -81,16 +81,19 @@ def test_ui_all_three_pages_with_real_dummy_data(tmp_path: Path):
     assert not at.exception
     assert any("2026-08-25" in w.value for w in at.warning)
 
-    # CVR 段階切替ラジオを変更してもエラーが起きないこと
+    # CVR 段階切替ラジオ・7日移動平均トグルを変更してもエラーが起きないこと
     cvr_radio = at.radio(key="dashboard_cvr_stage_radio")
     cvr_radio.set_value(cvr_radio.options[1]).run()
     assert not at.exception
+    at.checkbox(key="dashboard_smooth_cvr_7d").check().run()
+    assert not at.exception
 
-    # サイドバーで画面 3（データ取り込み）へ切り替え
+    # サイドバーで画面 3（データ取り込み）へ切り替え、未選択時は取込ボタンが disabled であること
     nav_radio = at.sidebar.radio(key="sidebar_nav_radio")
     nav_radio.set_value(nav_radio.options[2]).run()
     assert not at.exception
     assert any("データ取り込み" in t.value for t in at.title)
+    assert any(b.disabled for b in at.button)
 
 
 def test_performance_50k_rows_within_m5_target(tmp_path: Path):

@@ -64,10 +64,11 @@ class TermOverallSummary:
     total_ga4_form_start: int
     total_ga4_submit: int
     overall_actual_cvr: float | None
-    total_ad_cost_jpy: int
+    total_ad_cost_jpy: int | None
     ga4_measurement_rate: float | None
     weekly_measurement_df: pd.DataFrame
     includes_out_of_period: bool
+    ad_cost_missing_days: int = 0
 
 
 @dataclass
@@ -286,12 +287,28 @@ def analyze_term_dashboard(
         )
     )
 
+    # 広告欠損日コンテキスト（全体サマリーの広告費欠損判定にも使用するため先に算出）
+    missing_ads = detect_term_missing_ad_days(
+        term_row=term_row,
+        ga4_full_df=ga4_full_df,
+        ads_full_df=ads_full_df,
+        apps_full_df=apps_full_df,
+        start_date=start_date,
+        end_date=end_date,
+        reference_date=reference_date,
+    )
+
     # セクション A：講座全体サマリー（申込システム実数ベース）
     actual_apps = int(apps_win["applications"].sum()) if not apps_win.empty else 0
     total_sessions = int(ga4_win_all["sessions"].sum()) if not ga4_win_all.empty else 0
     total_form_start = int(ga4_win_all["form_start"].sum()) if not ga4_win_all.empty else 0
     total_ga4_submit = int(ga4_win_all["application_submit"].sum()) if not ga4_win_all.empty else 0
-    total_ad_cost = int(ads_win["cost_jpy"].sum()) if not ads_win.empty else 0
+    ad_cost_missing_days = len(missing_ads.all_affected_dates)
+    if ads_win.empty and ad_cost_missing_days > 0:
+        # 選択期間の全稼働日が広告欠損日の場合は 0 補完せず欠損（None）とする
+        total_ad_cost: int | None = None
+    else:
+        total_ad_cost = int(ads_win["cost_jpy"].sum()) if not ads_win.empty else 0
 
     overall = TermOverallSummary(
         term_id=term_id,
@@ -307,17 +324,7 @@ def analyze_term_dashboard(
         ga4_measurement_rate=safe_div(total_ga4_submit, actual_apps),
         weekly_measurement_df=_compute_weekly_measurement(ga4_win_all, apps_win),
         includes_out_of_period=includes_out_of_period,
-    )
-
-    # 広告欠損日コンテキスト
-    missing_ads = detect_term_missing_ad_days(
-        term_row=term_row,
-        ga4_full_df=ga4_full_df,
-        ads_full_df=ads_full_df,
-        apps_full_df=apps_full_df,
-        start_date=start_date,
-        end_date=end_date,
-        reference_date=reference_date,
+        ad_cost_missing_days=ad_cost_missing_days,
     )
 
     # 選択チャネルフィルタ（セクション B・C 用）

@@ -39,28 +39,28 @@ from src.ui.components import (
 
 
 def _build_display_table(df: pd.DataFrame, is_active: bool) -> pd.DataFrame:
-    """画面表示用に整形した進捗テーブルを返す。"""
+    """画面表示用に整形した進捗テーブルを返す（見出しに出所バッジがあるため列名は簡潔化）。"""
     rows = []
     for r in df.itertuples(index=False):
         row: dict[str, object] = {
             "判定": fmt_status_badge(str(r.status)),
             "講座・募集回": f"{r.course_name} ({r.term_id})",
-            "目標申込数": fmt_int(r.target_applications),
-            "現在実申込数【実測】": fmt_int(r.actual_applications),
-            "目標ギャップ": fmt_signed_int(r.gap_applications),
+            "目標": fmt_int(r.target_applications),
+            "実申込": fmt_int(r.actual_applications),
+            "目標差": fmt_signed_int(r.gap_applications),
             "達成率": fmt_pct(r.achievement_rate, 1),
         }
         if is_active:
-            row["経過割合 (残日数)"] = f"{fmt_pct(r.elapsed_ratio, 1)} (残{int(r.remaining_days)}日)"
-            row["参考基準達成率【過去カーブ】"] = fmt_pct(r.expected_achievement_rate, 1)
-            row["基準との差"] = fmt_signed_pct_pt(r.expected_gap_pt, 1)
-            row["ペース指数 R"] = fmt_float(r.pace_index, 2)
-            row["必要日次ペース"] = fmt_float(r.required_daily_pace, 1, " 件/日")
-            row["直近7日平均"] = fmt_float(r.recent_7d_avg, 1, " 件/日")
+            row["経過 (残日数)"] = f"{fmt_pct(r.elapsed_ratio, 1)} (残{int(r.remaining_days)}日)"
+            row["参考基準"] = fmt_pct(r.expected_achievement_rate, 1)
+            row["基準差"] = fmt_signed_pct_pt(r.expected_gap_pt, 1)
+            row["指数 R"] = fmt_float(r.pace_index, 2)
+            row["必要/日"] = fmt_float(r.required_daily_pace, 1, " 件")
+            row["直近7日/日"] = fmt_float(r.recent_7d_avg, 1, " 件")
         else:
             row["募集期間"] = f"{r.recruitment_start} 〜 {r.recruitment_end}"
-            row["広告費実績【実測】"] = fmt_jpy(r.actual_ad_cost_jpy)
-        row["広告予算消化率【実測】"] = fmt_pct(r.budget_utilization, 1)
+            row["広告費実績"] = fmt_jpy(r.actual_ad_cost_jpy)
+        row["予算消化"] = fmt_pct(r.budget_utilization, 1)
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -115,7 +115,7 @@ def render_page_progress(
     on_open_dashboard: Callable[[str], None],
 ) -> None:
     """画面 1：目標進捗一覧を描画する。"""
-    st.title("📊 目標進捗・ギャップ一覧（M-3）")
+    st.title("📊 目標進捗・ギャップ一覧")
 
     db_path = get_active_db_path()
     data = load_all_tables_cached(str(db_path))
@@ -136,12 +136,10 @@ def render_page_progress(
         reference_date=ref_date,
     )
 
-    # 外的要因リスクに関する常設注意バナー（Step 1 合意の重要留意事項）
+    # 外的要因リスクに関する簡潔な常設注記（詳細は下部パネルに集約し 3 秒認知を優先）
     st.info(
-        f"**基準日: {ref_date}（取り込みデータ最新日）｜判定の読み方に関する注意**  \n"
-        f"進捗判定に用いている `{curve_model.description}` は、確認の優先度をつけるための **【参考基準】** です。"
-        "広告投下タイミング・告知施策・季節や市況変化などの**外的要因により例年と異なる推移になるケース**が多いため、"
-        "単一の判定結果だけで安直に判断せず、**予算消化率・必要日次ペース・チャネル別推移（画面 2）とあわせて総合判断**してください。"
+        f"**基準日: {ref_date}** ｜ 進捗判定は過去実績カーブによる **【参考基準】** です。"
+        "広告投下や告知等の外的要因で推移が変わるため、予算消化率やチャネル別推移とあわせて総合判断してください。"
     )
 
     active_df = progress_df[progress_df["term_state"] == "募集中"].copy()
@@ -160,30 +158,33 @@ def render_page_progress(
 
     # 募集中講座セクション
     render_section_header(
-        title="募集中講座の進捗状況（遅れ優先表示）",
+        title=f"募集中講座の進捗状況（遅れ優先表示｜基準日 {ref_date}）",
         badges=[BADGE_ACTUAL, BADGE_REFERENCE_CURVE, BADGE_AD_ACTUAL],
-        note="申込数は申込システム確定実数（applications_daily）、参考基準は完了済み募集回の中央累積カーブです。",
+        note="実申込は申込システム確定実数、参考基準は完了済み募集回の中央累積カーブです。",
         box_variant="actual",
     )
 
     if active_df.empty:
         st.warning("基準日時点で募集中の講座はありません。")
     else:
-        # 遅れ講座のハイライト警告
+        # 遅れ講座のハイライト警告（2 行構造で 3 秒認知を優先）
         delayed_rows = active_df[active_df["status"] == STATUS_DELAYED]
         for r in delayed_rows.itertuples(index=False):
             st.error(
-                f"🔴 **進捗遅れを検知：{r.course_name} ({r.term_id})** — "
-                f"現在達成率 **{fmt_pct(r.achievement_rate, 1)}**（参考基準 {fmt_pct(r.expected_achievement_rate, 1)} / "
-                f"ペース指数 R={fmt_float(r.pace_index, 2)}）、"
-                f"残 {int(r.remaining_days)} 日で必要ペース **{fmt_float(r.required_daily_pace, 1, ' 件/日')}** "
-                f"（直近7日平均 {fmt_float(r.recent_7d_avg, 1, ' 件/日')}、予算消化率 {fmt_pct(r.budget_utilization, 1)}）"
+                f"🔴 **進捗遅れ：{r.course_name} ({r.term_id})** — "
+                f"達成率 **{fmt_pct(r.achievement_rate, 1)}**（参考基準 {fmt_pct(r.expected_achievement_rate, 1)} / "
+                f"差 **{fmt_signed_pct_pt(r.expected_gap_pt, 1)}** / 残 {int(r.remaining_days)} 日）  \n"
+                f"必要ペース **{fmt_float(r.required_daily_pace, 1, ' 件/日')}**（直近7日平均 {fmt_float(r.recent_7d_avg, 1, ' 件/日')}）"
+                f" ｜ 経過割合 {fmt_pct(r.elapsed_ratio, 1)} に対し 予算消化率 **{fmt_pct(r.budget_utilization, 1)}**"
             )
 
         st.dataframe(
             _build_display_table(active_df, is_active=True),
             width="stretch",
             hide_index=True,
+        )
+        st.caption(
+            "※ 申込は募集開始直後と締切直前に伸びる U 字型推移のため、「順調」な講座でも中盤では直近 7 日平均が必要日次ペースを下回ることがあります。"
         )
 
         # 画面 2（チャネル別ダッシュボード）へのワンクリック遷移導線
@@ -203,14 +204,14 @@ def render_page_progress(
             )
         with col_btn:
             st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-            if st.button("📈 選択講座のチャネル別推移を確認 →", type="primary", width="stretch"):
+            if st.button("📈 選択講座の詳細推移を見る →", type="primary", width="stretch"):
                 on_open_dashboard(all_term_ids[chosen_idx])
                 st.rerun()
 
         _render_active_comparison_chart(active_df)
 
-    # 募集終了・募集前講座一覧
-    with st.expander(f"募集終了済み・募集前の講座一覧（{len(finished_df)} 件）", expanded=True):
+    # 募集終了・募集前講座一覧（デフォルト折りたたみで画面下部をすっきりさせる）
+    with st.expander(f"募集終了済み・募集前の講座一覧（{len(finished_df)} 件）", expanded=False):
         if finished_df.empty:
             st.write("該当する講座はありません。")
         else:

@@ -18,9 +18,9 @@ from src.ui.page_dashboard import render_page_dashboard
 from src.ui.page_import import render_page_import
 from src.ui.page_progress import render_page_progress
 
-PAGE_PROGRESS = "📊 目標進捗一覧 (M-3)"
-PAGE_DASHBOARD = "📈 チャネル別ダッシュボード (M-2)"
-PAGE_IMPORT = "📥 データ取り込み (M-1)"
+PAGE_PROGRESS = "📊 目標進捗一覧"
+PAGE_DASHBOARD = "📈 チャネル別ダッシュボード"
+PAGE_IMPORT = "📥 データ取り込み"
 NAV_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_IMPORT]
 
 
@@ -54,7 +54,7 @@ def main() -> None:
 
     with st.sidebar:
         st.title("マーケ数値管理App")
-        st.caption("講座 LP マーケティング数値 一元管理ダッシュボード（Phase 1: 必須要件）")
+        st.caption("講座 LP マーケティング数値 一元管理ダッシュボード")
 
         chosen_page = st.radio(
             "メニュー",
@@ -68,14 +68,6 @@ def main() -> None:
         st.markdown(f"- 基準日（最新日）: `{summary.get('reference_date') or '未登録'}`")
         st.markdown(f"- 登録募集回数: `{tables_info['course_master']['rows']} 件`")
         st.markdown(f"- 最終更新: `{summary.get('last_imported_at') or '未実行'}`")
-
-        st.divider()
-        st.caption(
-            "📌 将来拡張予定（Phase 2 以降）:  \n"
-            "・R-1 ファネル詳細分析  \n"
-            "・R-2 講座・目標マスタ管理画面  \n"
-            "・R-3 前回募集回との比較"
-        )
 
     active_page = st.session_state["active_page"]
     if active_page == PAGE_PROGRESS:
