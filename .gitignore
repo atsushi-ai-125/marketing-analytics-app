@@ -41,6 +41,13 @@ client_secret*.json
 # プライベート領域（実データ・機密資料・ローカルメモ等）
 private/
 
+# ローカルDB・取り込みデータ・Streamlitシークレット
+data/
+*.db
+*.sqlite
+*.sqlite3
+.streamlit/secrets.toml
+
 # ログ・一時ファイル
 *.log
 logs/

@@ -1,0 +1,154 @@
+"""画面 3：データ取り込み・検証レポート（M-1 / M-4）。
+
+非エンジニアが 3 ステップ以内・2 分以内で 4 種の CSV を安全に更新できる UI。
+"""
+
+from __future__ import annotations
+
+import json
+
+import pandas as pd
+import streamlit as st
+
+from src.analytics.constants import DATASET_LABELS
+from src.db.repository import load_import_logs
+from src.ingestion.loader import ingest_files
+from src.ingestion.validators import detect_dataset_type, read_raw_csv
+from src.ui.components import (
+    clear_data_cache,
+    fmt_int,
+    get_active_db_path,
+    load_all_tables_cached,
+    render_section_header,
+)
+
+
+def render_page_import() -> None:
+    """画面 3：データ取り込み・検証画面を描画する。"""
+    st.title("📥 データ取り込み・検証（M-1 / M-4）")
+
+    st.info(
+        "**運用手順（3 ステップ）**  \n"
+        "1. 下のエリアに更新したい CSV ファイル（1〜4 種類まとめて可）をドラッグ＆ドロップ  \n"
+        "2. **「検証して取り込む」** ボタンをクリック（順序は自動で講座マスタ先頭へ並び替え・GA4 の `YYYYMMDD` 日付も自動正規化・再取込でも二重計上されません）  \n"
+        "3. 表示される取り込み件数と警告（欠損日など）を確認"
+    )
+
+    db_path = get_active_db_path()
+
+    uploaded_files = st.file_uploader(
+        "CSV ファイルを選択（4 種類まとめて選択可能）",
+        type=["csv"],
+        accept_multiple_files=True,
+        key="csv_multi_uploader",
+    )
+
+    staged_payloads: list[tuple[str, bytes]] = []
+    if uploaded_files:
+        preview_rows = []
+        for uf in uploaded_files:
+            raw_bytes = uf.getvalue()
+            staged_payloads.append((uf.name, raw_bytes))
+            try:
+                raw_df = read_raw_csv(raw_bytes)
+                detected = detect_dataset_type(list(raw_df.columns), uf.name)
+                row_cnt = f"{len(raw_df):,} 行"
+            except Exception:
+                detected = None
+                row_cnt = "読込エラー"
+            preview_rows.append(
+                {
+                    "ファイル名": uf.name,
+                    "自動判定された種別": DATASET_LABELS.get(detected or "", "⚠️ 判別不可"),
+                    "行数": row_cnt,
+                }
+            )
+        st.caption("選択されたファイルの自動判定結果（まだデータベースへ反映されていません）:")
+        st.dataframe(pd.DataFrame(preview_rows), width="stretch", hide_index=True)
+
+        if st.button("✅ 検証して取り込む", type="primary"):
+            with st.spinner("CSV の検証・正規化・データベース反映を実行中..."):
+                report = ingest_files(staged_payloads, db_path=db_path)
+                clear_data_cache()
+                st.session_state["last_import_report"] = report
+
+    # 直近の実行レポート表示
+    last_report = st.session_state.get("last_import_report")
+    if last_report is not None:
+        st.subheader("取り込み・検証レポート")
+        if last_report.all_succeeded:
+            st.success("選択したすべての CSV ファイルを正常に取り込み、ダッシュボードへ反映しました。")
+        else:
+            st.error("一部のファイルで検証エラーが発生しました（エラーのあったファイルは取り込まれていません）。")
+
+        for r in last_report.file_results:
+            label = DATASET_LABELS.get(r.dataset_type or "", r.file_name)
+            if r.success and r.stats is not None:
+                st.markdown(
+                    f"- ✅ **{r.file_name}**（{label}）: "
+                    f"処理 {r.stats.total_rows:,} 件（新規 {r.stats.inserted_rows:,} 件 / 上書き更新 {r.stats.updated_rows:,} 件）"
+                )
+            else:
+                st.markdown(f"- ❌ **{r.file_name}**（{label}）: 取り込み中止")
+            for err in r.errors:
+                st.error(f"[{r.file_name}] {err}")
+            for warn in r.warnings:
+                st.warning(f"[{r.file_name}] {warn}")
+            for note in r.notices:
+                st.caption(f"ℹ️ [{r.file_name}] {note}")
+
+        if last_report.cross_checks.warnings:
+            st.warning("**テーブル横断の検証警告（データ欠損・整合性）**")
+            for w in last_report.cross_checks.warnings:
+                st.markdown(f"- ⚠️ {w}")
+        if last_report.cross_checks.notices:
+            for n in last_report.cross_checks.notices:
+                st.caption(f"ℹ️ {n}")
+
+    # 現在の DB 格納状況
+    st.divider()
+    render_section_header(
+        title="現在のデータベース格納状況（SQLite）",
+        badges=[],
+        note="取り込み済みの各テーブル行数と日付範囲を確認できます。",
+        box_variant="actual",
+    )
+
+    data = load_all_tables_cached(str(db_path))
+    summary: dict[str, object] = data["summary"]  # type: ignore[assignment]
+    tables_info: dict[str, dict[str, object]] = summary["tables"]  # type: ignore[assignment]
+
+    status_rows = []
+    for ds_key, ds_label in DATASET_LABELS.items():
+        info = tables_info.get(ds_key, {})
+        min_d = info.get("min_date") or "—"
+        max_d = info.get("max_date") or "—"
+        status_rows.append(
+            {
+                "データ種別": ds_label,
+                "格納行数": fmt_int(info.get("rows", 0)),
+                "日付範囲": f"{min_d} 〜 {max_d}" if min_d != "—" else "未登録",
+            }
+        )
+    st.dataframe(pd.DataFrame(status_rows), width="stretch", hide_index=True)
+
+    # 取り込み履歴（import_logs）
+    logs_df = load_import_logs(db_path, limit=20)
+    with st.expander(f"🕒 直近の取り込み履歴（最新 {len(logs_df)} 件）", expanded=False):
+        if logs_df.empty:
+            st.write("まだ取り込み履歴はありません。")
+        else:
+            disp_logs = pd.DataFrame(
+                {
+                    "取込日時": logs_df["imported_at"],
+                    "種別": logs_df["dataset_type"].map(lambda k: DATASET_LABELS.get(str(k), str(k))),
+                    "ファイル名": logs_df["file_name"],
+                    "処理行数": logs_df["rows_processed"].map(fmt_int),
+                    "結果": logs_df["status"],
+                    "警告数": logs_df["warning_count"],
+                    "警告詳細": logs_df["warnings_json"].map(
+                        lambda s: " / ".join(json.loads(s)) if s and s != "[]" else "—"
+                    ),
+                }
+            )
+            st.dataframe(disp_logs, width="stretch", hide_index=True)
