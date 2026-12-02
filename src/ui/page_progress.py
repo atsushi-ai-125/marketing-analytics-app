@@ -146,69 +146,71 @@ def render_page_progress(
     finished_df = progress_df[progress_df["term_state"] != "募集中"].copy()
 
     # サマリー KPI（募集中講座）
-    c1, c2, c3, c4 = st.columns(4)
-    delayed_cnt = int((active_df["status"] == STATUS_DELAYED).sum()) if not active_df.empty else 0
-    warning_cnt = int((active_df["status"] == STATUS_WARNING).sum()) if not active_df.empty else 0
-    ontrack_cnt = int((active_df["status"] == STATUS_ON_TRACK).sum()) if not active_df.empty else 0
+    with st.container(border=True, key="card_progress_kpi"):
+        c1, c2, c3, c4 = st.columns(4)
+        delayed_cnt = int((active_df["status"] == STATUS_DELAYED).sum()) if not active_df.empty else 0
+        warning_cnt = int((active_df["status"] == STATUS_WARNING).sum()) if not active_df.empty else 0
+        ontrack_cnt = int((active_df["status"] == STATUS_ON_TRACK).sum()) if not active_df.empty else 0
 
-    c1.metric("募集中講座数", f"{len(active_df)} 講座")
-    c2.metric("🔴 遅れ（要優先確認）", f"{delayed_cnt} 講座")
-    c3.metric("🟡 要注意", f"{warning_cnt} 講座")
-    c4.metric("🟢 順調", f"{ontrack_cnt} 講座")
+        c1.metric("募集中講座数", f"{len(active_df)} 講座")
+        c2.metric("🔴 遅れ（要優先確認）", f"{delayed_cnt} 講座")
+        c3.metric("🟡 要注意", f"{warning_cnt} 講座")
+        c4.metric("🟢 順調", f"{ontrack_cnt} 講座")
 
-    # 募集中講座セクション
-    render_section_header(
-        title=f"募集中講座の進捗状況（遅れ優先表示｜基準日 {ref_date}）",
-        badges=[BADGE_ACTUAL, BADGE_REFERENCE_CURVE, BADGE_AD_ACTUAL],
-        note="実申込は申込システム確定実数、参考基準は完了済み募集回の中央累積カーブです。",
-        box_variant="actual",
-    )
-
-    if active_df.empty:
-        st.warning("基準日時点で募集中の講座はありません。")
-    else:
-        # 遅れ講座のハイライト警告（2 行構造で 3 秒認知を優先）
-        delayed_rows = active_df[active_df["status"] == STATUS_DELAYED]
-        for r in delayed_rows.itertuples(index=False):
-            st.error(
-                f"🔴 **進捗遅れ：{r.course_name} ({r.term_id})** — "
-                f"達成率 **{fmt_pct(r.achievement_rate, 1)}**（参考基準 {fmt_pct(r.expected_achievement_rate, 1)} / "
-                f"差 **{fmt_signed_pct_pt(r.expected_gap_pt, 1)}** / 残 {int(r.remaining_days)} 日）  \n"
-                f"必要ペース **{fmt_float(r.required_daily_pace, 1, ' 件/日')}**（直近7日平均 {fmt_float(r.recent_7d_avg, 1, ' 件/日')}）"
-                f" ｜ 経過割合 {fmt_pct(r.elapsed_ratio, 1)} に対し 予算消化率 **{fmt_pct(r.budget_utilization, 1)}**"
-            )
-
-        st.dataframe(
-            _build_display_table(active_df, is_active=True),
-            width="stretch",
-            hide_index=True,
-        )
-        st.caption(
-            "※ 申込は募集開始直後と締切直前に伸びる U 字型推移のため、「順調」な講座でも中盤では直近 7 日平均が必要日次ペースを下回ることがあります。"
+    # 募集中講座セクション（カードでひと塊として分離）
+    with st.container(border=True, key="card_progress_active"):
+        render_section_header(
+            title=f"募集中講座の進捗状況（遅れ優先表示｜基準日 {ref_date}）",
+            badges=[BADGE_ACTUAL, BADGE_REFERENCE_CURVE, BADGE_AD_ACTUAL],
+            note="実申込は申込システム確定実数、参考基準は完了済み募集回の中央累積カーブです。",
+            box_variant="actual",
         )
 
-        # 画面 2（チャネル別ダッシュボード）へのワンクリック遷移導線
-        col_sel, col_btn = st.columns([3, 2])
-        all_term_options = [
-            f"{r.course_name} ({r.term_id}) [{fmt_status_badge(str(r.status))}]"
-            for r in progress_df.itertuples(index=False)
-        ]
-        all_term_ids = [str(r.term_id) for r in progress_df.itertuples(index=False)]
-        with col_sel:
-            chosen_idx = st.selectbox(
-                "詳細要因を確認する講座を選択",
-                options=list(range(len(all_term_ids))),
-                format_func=lambda i: all_term_options[i],
-                index=0,
-                key="progress_drilldown_select",
-            )
-        with col_btn:
-            st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-            if st.button("📈 選択講座の詳細推移を見る →", type="primary", width="stretch"):
-                on_open_dashboard(all_term_ids[chosen_idx])
-                st.rerun()
+        if active_df.empty:
+            st.warning("基準日時点で募集中の講座はありません。")
+        else:
+            # 遅れ講座のハイライト警告（2 行構造で 3 秒認知を優先）
+            delayed_rows = active_df[active_df["status"] == STATUS_DELAYED]
+            for r in delayed_rows.itertuples(index=False):
+                st.error(
+                    f"🔴 **進捗遅れ：{r.course_name} ({r.term_id})** — "
+                    f"達成率 **{fmt_pct(r.achievement_rate, 1)}**（参考基準 {fmt_pct(r.expected_achievement_rate, 1)} / "
+                    f"差 **{fmt_signed_pct_pt(r.expected_gap_pt, 1)}** / 残 {int(r.remaining_days)} 日）  \n"
+                    f"必要ペース **{fmt_float(r.required_daily_pace, 1, ' 件/日')}**（直近7日平均 {fmt_float(r.recent_7d_avg, 1, ' 件/日')}）"
+                    f" ｜ 経過割合 {fmt_pct(r.elapsed_ratio, 1)} に対し 予算消化率 **{fmt_pct(r.budget_utilization, 1)}**"
+                )
 
-        _render_active_comparison_chart(active_df)
+            st.dataframe(
+                _build_display_table(active_df, is_active=True),
+                width="stretch",
+                hide_index=True,
+            )
+            st.caption(
+                "※ 申込は募集開始直後と締切直前に伸びる U 字型推移のため、「順調」な講座でも中盤では直近 7 日平均が必要日次ペースを下回ることがあります。"
+            )
+
+            # 画面 2（チャネル別ダッシュボード）へのワンクリック遷移導線
+            col_sel, col_btn = st.columns([3, 2])
+            all_term_options = [
+                f"{r.course_name} ({r.term_id}) [{fmt_status_badge(str(r.status))}]"
+                for r in progress_df.itertuples(index=False)
+            ]
+            all_term_ids = [str(r.term_id) for r in progress_df.itertuples(index=False)]
+            with col_sel:
+                chosen_idx = st.selectbox(
+                    "詳細要因を確認する講座を選択",
+                    options=list(range(len(all_term_ids))),
+                    format_func=lambda i: all_term_options[i],
+                    index=0,
+                    key="progress_drilldown_select",
+                )
+            with col_btn:
+                st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                if st.button("📈 選択講座の詳細推移を見る →", type="primary", width="stretch"):
+                    on_open_dashboard(all_term_ids[chosen_idx])
+                    st.rerun()
+
+            _render_active_comparison_chart(active_df)
 
     # 募集終了・募集前講座一覧（デフォルト折りたたみで画面下部をすっきりさせる）
     with st.expander(f"募集終了済み・募集前の講座一覧（{len(finished_df)} 件）", expanded=False):

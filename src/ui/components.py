@@ -59,10 +59,37 @@ STATUS_BADGE_MAP: dict[str, str] = {
 
 
 def inject_custom_css() -> None:
-    """見やすさ・数値区分バッジ・セクション境界を整える最小限のカスタム CSS を適用する。"""
+    """見やすさ・数値区分バッジ・カード型セクション境界を整える最小限のカスタム CSS を適用する。"""
     st.markdown(
         """
         <style>
+        /* サイドバーとメイン領域の境界を明確化 */
+        [data-testid="stSidebar"] {
+            border-right: 1px solid #e2e8f0;
+        }
+        /* st.container(border=True, key="card_...") を白カードとして浮き上がらせる */
+        [class*="st-key-card_"] {
+            background-color: #ffffff !important;
+            border: 1px solid #cbd5e1 !important;
+            border-radius: 12px !important;
+            box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06) !important;
+            margin-bottom: 12px !important;
+        }
+        /* 折りたたみパネルも薄いグレー背景上で白地にする */
+        [data-testid="stExpander"] {
+            background-color: #ffffff;
+            border-radius: 10px;
+        }
+        /* KPI メトリクスに軽い背景枠を付け、1366px 5列でも数値切れを防ぐ */
+        [data-testid="stMetric"] {
+            background-color: #f8fafc;
+            border: 1px solid #e2e8f0;
+            border-radius: 8px;
+            padding: 8px 10px;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: 1.55rem;
+        }
         .metric-badge {
             display: inline-block;
             padding: 2px 8px;
@@ -74,11 +101,10 @@ def inject_custom_css() -> None:
             margin-left: 6px;
         }
         .section-box {
-            border: 1px solid #e2e8f0;
-            border-radius: 10px;
-            padding: 14px 18px 10px 18px;
-            margin-bottom: 16px;
-            background-color: #ffffff;
+            border-bottom: 1px solid #e2e8f0;
+            padding: 2px 4px 10px 12px;
+            margin-bottom: 14px;
+            background-color: transparent;
         }
         .section-box-actual {
             border-left: 5px solid #1d4ed8;
@@ -98,7 +124,7 @@ def inject_custom_css() -> None:
         .section-note {
             font-size: 0.88rem;
             color: #334155;
-            margin-bottom: 6px;
+            margin-bottom: 2px;
         }
         </style>
         """,

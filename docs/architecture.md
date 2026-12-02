@@ -192,8 +192,9 @@ marketing-analytics-app/
 ### 5.4 UI/UX デザイン・配色・PDF 静止画伝達ルール（UI/UX レビュー反映・2026-12-02 確定）
 初期完成版の実操作クロスレビュー（[ui_ux_review_proposals.md](ui_ux_review_proposals.md)）を経て、以下のデザインルールを標準方針として採用する。
 
-1. **色の意味の統一とテーマ分離（`.streamlit/config.toml`）**
+1. **色の意味の統一とテーマ・カード型レイアウト（`.streamlit/config.toml`, `src/ui/components.py`）**
    - 操作部品（ボタン・選択中メニュー・タグ・タブ下線）のテーマ色は **青系（`#1d4ed8`）** に統一し、**赤・黄・緑は進捗判定（遅れ・要注意・順調）専用**とする。
+   - ページ全体の地色を **薄いグレー（`#f1f5f9`）**、サイドバーおよび各セクション（`st.container(border=True, key="card_...")`）を **白い枠付きカード（`#ffffff`＋軽い影）** とし、のっぺり感を防いでセクション間の境界（特にセクション A［確定実数］とセクション B［GA4 計測値］）を視覚的に明確化する。
    - `client.toolbarMode = "minimal"` を設定し、右上の `Deploy` ボタン等の開発者向け表示を非表示とする。
 2. **全グラフ共通の固定配色（`src/analytics/constants.py`）**
    - **有料チャネル（暖色系）**: `Paid Search`（`#ea580c` オレンジ）、`Paid Social`（`#db2777` マゼンタ）。

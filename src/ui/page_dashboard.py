@@ -129,61 +129,62 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             default_term if default_term in term_ids else term_ids[0]
         )
 
-    f_col1, f_col2 = st.columns([3, 2])
-    with f_col1:
-        selected_term_id = st.selectbox(
-            "① 講座（募集回）を選択",
-            options=term_ids,
-            format_func=lambda tid: term_labels[tid],
-            key="dashboard_term_select",
-        )
-        st.session_state["selected_term_id"] = selected_term_id
+    with st.container(border=True, key="card_dash_filter_top"):
+        f_col1, f_col2 = st.columns([3, 2])
+        with f_col1:
+            selected_term_id = st.selectbox(
+                "① 講座（募集回）を選択",
+                options=term_ids,
+                format_func=lambda tid: term_labels[tid],
+                key="dashboard_term_select",
+            )
+            st.session_state["selected_term_id"] = selected_term_id
 
-    term_row = master_df[master_df["term_id"] == selected_term_id].iloc[0]
-    course_name = str(term_row["course_name"])
-    lp = str(term_row["landing_page"])
-    rec_start = str(term_row["recruitment_start"])
-    rec_end = str(term_row["recruitment_end"])
-    eff_rec_end = min(rec_end, ref_date) if rec_start <= ref_date else rec_end
+        term_row = master_df[master_df["term_id"] == selected_term_id].iloc[0]
+        course_name = str(term_row["course_name"])
+        lp = str(term_row["landing_page"])
+        rec_start = str(term_row["recruitment_start"])
+        rec_end = str(term_row["recruitment_end"])
+        eff_rec_end = min(rec_end, ref_date) if rec_start <= ref_date else rec_end
 
-    lp_ga4 = ga4_df[ga4_df["landing_page"] == lp]
-    include_out_key = f"include_out_{selected_term_id}"
-    include_out_current = bool(st.session_state.get(include_out_key, False))
-    if include_out_current and not lp_ga4.empty:
-        min_avail = min(rec_start, str(lp_ga4["date"].min()))
-        max_avail = max(eff_rec_end, str(lp_ga4["date"].max()))
-    else:
-        min_avail = rec_start
-        max_avail = max(rec_start, eff_rec_end)
-
-    with f_col2:
-        date_val = st.date_input(
-            "② 集計期間を選択",
-            value=(_str_to_date(rec_start), _str_to_date(max(rec_start, eff_rec_end))),
-            min_value=_str_to_date(min_avail),
-            max_value=_str_to_date(max_avail),
-            key=f"date_range_{selected_term_id}_{include_out_current}",
-        )
-        if isinstance(date_val, tuple) and len(date_val) == 2:
-            start_dt, end_dt = date_val
-        elif isinstance(date_val, tuple) and len(date_val) == 1:
-            start_dt = end_dt = date_val[0]
+        lp_ga4 = ga4_df[ga4_df["landing_page"] == lp]
+        include_out_key = f"include_out_{selected_term_id}"
+        include_out_current = bool(st.session_state.get(include_out_key, False))
+        if include_out_current and not lp_ga4.empty:
+            min_avail = min(rec_start, str(lp_ga4["date"].min()))
+            max_avail = max(eff_rec_end, str(lp_ga4["date"].max()))
         else:
-            start_dt = end_dt = date_val
-        start_str = start_dt.strftime("%Y-%m-%d")
-        end_str = end_dt.strftime("%Y-%m-%d")
-        if start_str > end_str:
-            start_str, end_str = end_str, start_str
+            min_avail = rec_start
+            max_avail = max(rec_start, eff_rec_end)
 
-    st.checkbox(
-        "募集期間外のトラフィックも含めて期間選択可能にする（デフォルト OFF）",
-        value=False,
-        key=include_out_key,
-        help="募集期間外は申込フォーム閉鎖中のため本申込 0 件です。OFF のままにすると募集期間内の正確な CVR を確認できます。",
-    )
+        with f_col2:
+            date_val = st.date_input(
+                "② 集計期間を選択",
+                value=(_str_to_date(rec_start), _str_to_date(max(rec_start, eff_rec_end))),
+                min_value=_str_to_date(min_avail),
+                max_value=_str_to_date(max_avail),
+                key=f"date_range_{selected_term_id}_{include_out_current}",
+            )
+            if isinstance(date_val, tuple) and len(date_val) == 2:
+                start_dt, end_dt = date_val
+            elif isinstance(date_val, tuple) and len(date_val) == 1:
+                start_dt = end_dt = date_val[0]
+            else:
+                start_dt = end_dt = date_val
+            start_str = start_dt.strftime("%Y-%m-%d")
+            end_str = end_dt.strftime("%Y-%m-%d")
+            if start_str > end_str:
+                start_str, end_str = end_str, start_str
 
-    # セクション A 用プレースホルダー（③ チャネル絞り込みより上に配置し「動かない」誤認を防ぐ）
-    sec_a_container = st.container()
+        st.checkbox(
+            "募集期間外のトラフィックも含めて期間選択可能にする（デフォルト OFF）",
+            value=False,
+            key=include_out_key,
+            help="募集期間外は申込フォーム閉鎖中のため本申込 0 件です。OFF のままにすると募集期間内の正確な CVR を確認できます。",
+        )
+
+    # セクション A 用カード（③ チャネル絞り込みより上に配置し「動かない」誤認を防ぐ）
+    sec_a_container = st.container(border=True, key="card_dash_sec_a")
 
     # --- ③ 流入チャネル絞り込み（セクション B・C のみに連動） ---
     available_channels = sorted(
@@ -192,12 +193,13 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         else set(ALL_KNOWN_CHANNELS),
         key=lambda c: ALL_KNOWN_CHANNELS.index(c) if c in ALL_KNOWN_CHANNELS else 999,
     )
-    selected_channels = st.multiselect(
-        "③ 流入チャネルで絞り込み（下のセクション B・C に連動）",
-        options=available_channels,
-        default=available_channels,
-        key=f"channels_{selected_term_id}",
-    )
+    with st.container(border=True, key="card_dash_filter_channel"):
+        selected_channels = st.multiselect(
+            "③ 流入チャネルで絞り込み（下のセクション B・C に連動）",
+            options=available_channels,
+            default=available_channels,
+            key=f"channels_{selected_term_id}",
+        )
 
     res = analyze_term_dashboard(
         term_row=term_row,
@@ -300,9 +302,16 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
                     hide_index=True,
                 )
 
-    # =========================================================================
-    # セクション B：流入チャネル別アクセス・3 段階 CVR（すべて GA4 計測値）
-    # =========================================================================
+    # セクション B・C はそれぞれ独立した白カードで描画する
+    with st.container(border=True, key="card_dash_sec_b"):
+        _render_section_b(res, course_name, period_label)
+
+    with st.container(border=True, key="card_dash_sec_c"):
+        _render_section_c(res, course_name, period_label)
+
+
+def _render_section_b(res, course_name: str, period_label: str) -> None:
+    """セクション B：流入チャネル別アクセス・3 段階 CVR（すべて GA4 計測値）。"""
     render_section_header(
         title=f"セクション B：流入チャネル別 アクセス・3 段階 CVR 推移（{course_name}｜{period_label}）",
         badges=[BADGE_GA4],
@@ -477,9 +486,8 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
                 """
             )
 
-    # =========================================================================
-    # セクション C：広告 CPA 分析（主指標：チャネル別 ／ 補助指標：媒体別）
-    # =========================================================================
+def _render_section_c(res, course_name: str, period_label: str) -> None:
+    """セクション C：広告 CPA 分析（主指標：チャネル別 ／ 補助指標：媒体別）。"""
     render_section_header(
         title=f"セクション C：広告 CPA（1 件あたり獲得単価）分析（{course_name}｜{period_label}）",
         badges=[BADGE_CPA_GA4, BADGE_CPA_PLATFORM],
