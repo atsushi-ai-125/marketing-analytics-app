@@ -1,0 +1,99 @@
+"""SQLite スキーマ定義および初期化処理。"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+DEFAULT_DB_PATH = Path("data/marketing_analytics.db")
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS course_master (
+    term_id TEXT PRIMARY KEY,
+    course_id TEXT NOT NULL,
+    course_name TEXT NOT NULL,
+    landing_page TEXT NOT NULL,
+    term_name TEXT NOT NULL,
+    recruitment_start TEXT NOT NULL,
+    recruitment_end TEXT NOT NULL,
+    course_start TEXT NOT NULL,
+    target_applications INTEGER NOT NULL,
+    ad_budget_jpy INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_course_master_lp_dates
+    ON course_master (landing_page, recruitment_start, recruitment_end);
+
+CREATE TABLE IF NOT EXISTS ga4_daily (
+    date TEXT NOT NULL,
+    landing_page TEXT NOT NULL,
+    channel_group TEXT NOT NULL,
+    sessions INTEGER NOT NULL,
+    total_users INTEGER NOT NULL,
+    new_users INTEGER NOT NULL,
+    engaged_sessions INTEGER NOT NULL,
+    form_start INTEGER NOT NULL,
+    application_submit INTEGER NOT NULL,
+    PRIMARY KEY (date, landing_page, channel_group)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ga4_daily_lp_date
+    ON ga4_daily (landing_page, date);
+
+CREATE TABLE IF NOT EXISTS ads_daily (
+    date TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    campaign_name TEXT NOT NULL,
+    course_id TEXT NOT NULL,
+    term_id TEXT NOT NULL,
+    impressions INTEGER NOT NULL,
+    clicks INTEGER NOT NULL,
+    cost_jpy INTEGER NOT NULL,
+    platform_conversions INTEGER NOT NULL,
+    PRIMARY KEY (date, platform, campaign_name)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ads_daily_term_date_platform
+    ON ads_daily (term_id, date, platform);
+
+CREATE TABLE IF NOT EXISTS applications_daily (
+    date TEXT NOT NULL,
+    course_id TEXT NOT NULL,
+    term_id TEXT NOT NULL,
+    applications INTEGER NOT NULL,
+    PRIMARY KEY (date, course_id, term_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_applications_daily_term_date
+    ON applications_daily (term_id, date);
+
+CREATE TABLE IF NOT EXISTS import_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    imported_at TEXT NOT NULL,
+    dataset_type TEXT NOT NULL,
+    file_name TEXT NOT NULL,
+    rows_processed INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    warning_count INTEGER NOT NULL,
+    warnings_json TEXT NOT NULL
+);
+"""
+
+
+def get_connection(db_path: Path | str = DEFAULT_DB_PATH) -> sqlite3.Connection:
+    """SQLite コネクションを取得する（親ディレクトリが無ければ作成）。"""
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA synchronous = NORMAL;")
+    return conn
+
+
+def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> Path:
+    """データベースおよび全テーブル・インデックスを初期化する。"""
+    path = Path(db_path)
+    with get_connection(path) as conn:
+        conn.executescript(SCHEMA_SQL)
+        conn.commit()
+    return path
