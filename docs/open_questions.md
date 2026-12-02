@@ -37,9 +37,8 @@
 ### Q-5. 性能・品質目標（4 観点）の目標水準と検証方法の決定【確定】
 - **決定内容（2026-12-02）**: **案 A** で確定（初回 3 秒以内・切替 1 秒以内、約 5 万行で維持、自動テスト全件 PASS・別手段誤差 0、日次更新 3 ステップ・2 分以内）。詳細は [metrics_and_policy.md](file:///c:/Users/atsus/marketing-analytics-app/docs/metrics_and_policy.md#L142-L152) 参照。
 
-### Q-6. 技術スタックの選定（次フェーズ：Step 2）【未確定】
-- **制約**: 画面・データ処理は必ずコード実装（ノーコード BI 不可）。フェーズ 1 はローカル動作で必須要件を充足しつつ、将来の R-2（管理画面）や O-5（AWS デプロイ）へ拡張しやすい構成を選ぶ。
-- **判断ポイント**: 次ステップ（Step 2）で複数案のメリット・デメリットを比較し、合意のうえ `docs/` に設計判断記録を作成する。
+### Q-6. 技術スタックの選定（Step 2）【確定】
+- **決定内容（2026-12-02）**: **Streamlit ＋ pandas ＋ Plotly ＋ SQLite（標準 `sqlite3`）＋ pytest**（どちらも案 A）で確定。選定理由・代替案・システム設計・DB 設計・画面設計は [architecture.md](file:///c:/Users/atsus/marketing-analytics-app/docs/architecture.md) に記録済み。
 
 ---
 
