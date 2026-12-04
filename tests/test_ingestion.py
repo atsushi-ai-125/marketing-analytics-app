@@ -11,6 +11,7 @@ from src.analytics.constants import (
     DATASET_ADS_DAILY,
     DATASET_APPLICATIONS_DAILY,
     DATASET_COURSE_MASTER,
+    DATASET_CROSS_CHECK,
     DATASET_GA4_DAILY,
 )
 from src.db.repository import (
@@ -20,8 +21,9 @@ from src.db.repository import (
     load_course_master,
     load_ga4_daily,
     load_import_logs,
+    upsert_applications_daily,
 )
-from src.ingestion.loader import ingest_files, ingest_single_csv
+from src.ingestion.loader import ingest_files, ingest_single_csv, run_post_import_checks
 
 
 SAMPLE_MASTER = (
@@ -111,7 +113,10 @@ def test_reimport_is_idempotent_no_double_counting(tmp_path: Path):
     assert len(load_ads_daily(db)) == 4
     assert len(load_applications_daily(db)) == 3
     assert int(load_applications_daily(db)["applications"].sum()) == 36
-    assert len(load_import_logs(db)) == 8
+    # 各回 4 ファイル + 横断検証警告 1 件 = 計 10 件の履歴が記録されること
+    logs = load_import_logs(db)
+    assert len(logs) == 10
+    assert (logs["dataset_type"] == DATASET_CROSS_CHECK).sum() == 2
 
 
 def test_validation_rejects_missing_column_null_negative_invalid_date_and_duplicates(tmp_path: Path):
@@ -190,3 +195,123 @@ def test_real_dummy_zip_ingestion_if_present(tmp_path: Path):
         ("B-2026A", "2026-08-25"),
         ("C-2026", "2026-08-25"),
     }
+
+
+def test_validation_rejects_width_mismatch_duplicate_headers_and_int64_overflow(tmp_path: Path):
+    """列数不一致・空白除去後重複ヘッダー・SQLite int64 上限超をファイル単体エラーとして拒否すること。"""
+    db = tmp_path / "robust_csv.db"
+
+    # 列数不一致（データ行に余分な先頭列があり、暗黙の Index 変換を誘発するケース）
+    bad_width = (
+        "date,course_id,term_id,applications\n"
+        "EXTRA,2026-08-24,C001,A-2026A,12\n"
+    ).encode("utf-8")
+    r_w = ingest_single_csv(bad_width, file_name="applications_daily.csv", db_path=db)
+    assert r_w.success is False
+    assert any("列数" in e for e in r_w.errors)
+
+    # 空白除去後に重複するヘッダー（一括取込で他ファイルまで中断させないことも確認）
+    dup_header = (
+        "date,course_id,term_id, term_id ,applications\n"
+        "2026-08-24,C001,A-2026A,A-2026A,12\n"
+    ).encode("utf-8")
+    batch = ingest_files(
+        [
+            ("bad_apps.csv", dup_header),
+            ("course_master.csv", SAMPLE_MASTER.encode("utf-8")),
+        ],
+        db_path=db,
+    )
+    assert batch.all_succeeded is False
+    master_res = [r for r in batch.file_results if r.file_name == "course_master.csv"][0]
+    bad_res = [r for r in batch.file_results if r.file_name == "bad_apps.csv"][0]
+    assert master_res.success is True
+    assert bad_res.success is False
+    assert any("重複する列名" in e for e in bad_res.errors)
+
+    # SQLite 符号付き 64bit 整数上限超
+    overflow_csv = (
+        "date,course_id,term_id,applications\n"
+        "2026-08-24,C001,A-2026A,9223372036854775808\n"
+    ).encode("utf-8")
+    r_ov = ingest_single_csv(overflow_csv, file_name="applications_daily.csv", db_path=db)
+    assert r_ov.success is False
+    assert any("不正な数値" in e for e in r_ov.errors)
+    assert load_applications_daily(db).empty
+
+
+def test_course_term_pair_mismatch_rejected_and_failed_import_does_not_advance_last_updated(tmp_path: Path):
+    """マスタと (course_id, term_id) 不一致の実績を拒否し、失敗取込で最終更新日時を進めないこと。"""
+    import pandas as pd
+
+    db = tmp_path / "pair_check.db"
+    # マスタ登録前は最終更新日時が None
+    assert get_database_summary(db)["last_imported_at"] is None
+
+    # 失敗のみでは最終更新日時が None のまま
+    bad_csv = "date,course_id,term_id,applications\n2026-08-24,C001,A-2026A,-1\n".encode("utf-8")
+    r_fail = ingest_single_csv(bad_csv, file_name="applications_daily.csv", db_path=db)
+    assert r_fail.success is False
+    assert get_database_summary(db)["last_imported_at"] is None
+
+    # マスタ登録後に誤った course_id (C999) で申込 CSV を投入 -> エラー拒否
+    ingest_single_csv(SAMPLE_MASTER.encode("utf-8"), file_name="course_master.csv", db_path=db)
+    last_ok_at = get_database_summary(db)["last_imported_at"]
+    assert last_ok_at is not None
+
+    wrong_course_apps = (
+        "date,course_id,term_id,applications\n"
+        "2026-08-24,C999,A-2026A,12\n"
+    ).encode("utf-8")
+    r_mis = ingest_single_csv(wrong_course_apps, file_name="applications_daily.csv", db_path=db)
+    assert r_mis.success is False
+    assert any("course_id, term_id" in e for e in r_mis.errors)
+    assert load_applications_daily(db).empty
+    assert get_database_summary(db)["last_imported_at"] == last_ok_at
+
+    # 直接 DB に不整合行が入った場合も横断検証で警告されること
+    upsert_applications_daily(
+        pd.DataFrame([{"date": "2026-08-24", "course_id": "C999", "term_id": "A-2026A", "applications": 99}]),
+        db_path=db,
+    )
+    checks = run_post_import_checks(db)
+    assert any("course_id と一致しない" in w for w in checks.warnings)
+
+
+def test_cross_check_detects_completely_missing_ads_when_paid_ga4_exists_and_inner_platform_gap(tmp_path: Path):
+    """広告全体未登録（GA4有料流入あり）および媒体中抜け欠損を検知すること。"""
+    db1 = tmp_path / "no_ads.db"
+    rep1 = ingest_files(
+        [
+            ("course_master.csv", SAMPLE_MASTER.encode("utf-8")),
+            ("ga4_daily.csv", SAMPLE_GA4.encode("utf-8")),
+            ("applications_daily.csv", SAMPLE_APPS.encode("utf-8")),
+        ],
+        db_path=db1,
+    )
+    assert rep1.all_succeeded is True
+    assert any("広告実績データが未登録" in w for w in rep1.cross_checks.warnings)
+    assert any(m.scope == "全広告媒体（未登録）" for m in rep1.cross_checks.missing_ad_days)
+
+    # 媒体中抜け（X広告が 8/24 と 8/26 にあるのに 8/25 だけ欠落）
+    db2 = tmp_path / "inner_gap.db"
+    ads_inner_gap = (
+        "date,platform,campaign_name,course_id,term_id,impressions,clicks,cost_jpy,platform_conversions\n"
+        "2026-08-24,Meta広告,A-2026A_SNS,C001,A-2026A,4000,50,5000,2\n"
+        "2026-08-24,X広告,A-2026A_SNS,C001,A-2026A,3000,40,4000,2\n"
+        "2026-08-25,Meta広告,A-2026A_SNS,C001,A-2026A,4000,50,5000,2\n"
+        "2026-08-26,Meta広告,A-2026A_SNS,C001,A-2026A,4000,50,5000,2\n"
+        "2026-08-26,X広告,A-2026A_SNS,C001,A-2026A,3000,40,4000,2\n"
+    ).encode("utf-8")
+    rep2 = ingest_files(
+        [
+            ("course_master.csv", SAMPLE_MASTER.encode("utf-8")),
+            ("ga4_daily.csv", SAMPLE_GA4.encode("utf-8")),
+            ("ads_daily.csv", ads_inner_gap),
+            ("applications_daily.csv", SAMPLE_APPS.encode("utf-8")),
+        ],
+        db_path=db2,
+    )
+    assert any(
+        m.date == "2026-08-25" and "X広告" in m.scope for m in rep2.cross_checks.missing_ad_days
+    )

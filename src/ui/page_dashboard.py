@@ -5,9 +5,9 @@
   その下に「③ 流入チャネル絞り込み」とセクション B・C を配置することで、
   「チャネルを変えてもセクション A が動かない」誤認を構造的に防止する。
 - セクション B（チャネル別アクセス・3段階 CVR：すべて GA4 計測値）では、全グラフ共通の固定配色を採用し、
-  少量チャネル（Unassigned）のノイズ除外や 7 日移動平均線の重ね表示を任意切替できる。
+  少量チャネル（Unassigned）のノイズ除外や暦日 7 日移動平均（欠損日空白保持）を任意切替できる。
 - セクション C は主指標（チャネル別 GA4 本申込ベース CPA）と補助指標（媒体別 媒体申告 CPA）を
-  タブで明確に分け、非広告チャネルは対象外（—）、広告欠損日（例: 2026-08-25）は
+  タブで明確に分け、両タブとも選択チャネルに連動させる。広告欠損日・GA4 欠損日は
   警告表示＋グラフ上の欠損帯マーカー＋日次欠損（—）＋期間 CPA 両側除外で集計する。
 """
 
@@ -52,6 +52,24 @@ def _str_to_date(val: str) -> date:
     return datetime.strptime(val, "%Y-%m-%d").date()
 
 
+def _parse_date_range_selection(date_val: object) -> tuple[str | None, str | None]:
+    """st.date_input の戻り値（2日タプル・1日タプル・単日・空タプル・None）を安全に解釈する。"""
+    start_str: str | None = None
+    end_str: str | None = None
+    if isinstance(date_val, (tuple, list)):
+        if len(date_val) == 2 and isinstance(date_val[0], date) and isinstance(date_val[1], date):
+            start_str = date_val[0].strftime("%Y-%m-%d")
+            end_str = date_val[1].strftime("%Y-%m-%d")
+        elif len(date_val) == 1 and isinstance(date_val[0], date):
+            start_str = end_str = date_val[0].strftime("%Y-%m-%d")
+    elif isinstance(date_val, date):
+        start_str = end_str = date_val.strftime("%Y-%m-%d")
+
+    if start_str is not None and end_str is not None and start_str > end_str:
+        start_str, end_str = end_str, start_str
+    return start_str, end_str
+
+
 def _format_cpa_cell(value: object, status: str) -> str:
     if value is None or pd.isna(value):
         return status
@@ -62,8 +80,8 @@ def _add_missing_date_markers(fig: go.Figure, missing_dates: list[str]) -> None:
     """CPA 折れ線グラフ上に広告データ欠損日を灰色の縦帯＋ラベルで明示する（PDF 静止画対策）。"""
     for idx, d_str in enumerate(missing_dates):
         dt = datetime.strptime(d_str, "%Y-%m-%d")
-        x0 = (dt - timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%S")
-        x1 = (dt + timedelta(hours=12)).strftime("%Y-%m-%dT%H:%M:%S")
+        x0 = dt - timedelta(hours=12)
+        x1 = dt + timedelta(hours=12)
         fig.add_vrect(
             x0=x0,
             x1=x1,
@@ -83,12 +101,51 @@ def _apply_rolling_7d(
     group_col: str,
     value_col: str,
 ) -> pd.DataFrame:
-    """グループ別に 7 日移動平均を算出した新しい DataFrame を返す。"""
+    """グループ別に暦日 7 日移動平均を算出する（元値が欠損・算出不可の日は空白のまま残す）。"""
     out = df.sort_values([group_col, "date"]).copy()
-    out[value_col] = out.groupby(group_col)[value_col].transform(
-        lambda s: s.rolling(window=7, min_periods=1).mean()
-    )
+    if out.empty:
+        return out
+    dt_series = pd.to_datetime(out["date"])
+    rolled_parts: list[pd.Series] = []
+    for _, grp in out.groupby(group_col, sort=False):
+        orig = pd.to_numeric(grp[value_col], errors="coerce")
+        indexed = pd.Series(orig.values, index=dt_series.loc[grp.index])
+        rolling_mean = indexed.rolling("7D", min_periods=1).mean()
+        masked = pd.Series(rolling_mean.values, index=grp.index).where(orig.notna(), float("nan"))
+        rolled_parts.append(masked)
+    if rolled_parts:
+        out[value_col] = pd.concat(rolled_parts).reindex(out.index)
     return out
+
+
+def _compute_safe_out_of_period_bounds(
+    term_row: pd.Series,
+    master_df: pd.DataFrame,
+    lp_ga4: pd.DataFrame,
+    eff_rec_end: str,
+) -> tuple[str, str]:
+    """同一 LP の別募集回と重ならない範囲で「募集期間外」の選択可能下限・上限日を算出する。"""
+    rec_start = str(term_row["recruitment_start"])
+    rec_end = str(term_row["recruitment_end"])
+    term_id = str(term_row["term_id"])
+    lp = str(term_row["landing_page"])
+
+    min_avail = min(rec_start, str(lp_ga4["date"].min())) if not lp_ga4.empty else rec_start
+    max_avail = max(eff_rec_end, str(lp_ga4["date"].max())) if not lp_ga4.empty else eff_rec_end
+
+    others = master_df[(master_df["landing_page"] == lp) & (master_df["term_id"] != term_id)]
+    if not others.empty:
+        prev_ends = [str(r.recruitment_end) for r in others.itertuples(index=False) if str(r.recruitment_end) < rec_start]
+        if prev_ends:
+            prev_limit = (_str_to_date(max(prev_ends)) + timedelta(days=1)).strftime("%Y-%m-%d")
+            min_avail = max(min_avail, min(prev_limit, rec_start))
+
+        next_starts = [str(r.recruitment_start) for r in others.itertuples(index=False) if str(r.recruitment_start) > rec_end]
+        if next_starts:
+            next_limit = (_str_to_date(min(next_starts)) - timedelta(days=1)).strftime("%Y-%m-%d")
+            max_avail = min(max_avail, max(next_limit, eff_rec_end))
+
+    return min_avail, max(min_avail, max_avail)
 
 
 def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
@@ -129,6 +186,9 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             default_term if default_term in term_ids else term_ids[0]
         )
 
+    start_str: str | None = None
+    end_str: str | None = None
+
     with st.container(border=True, key="card_dash_filter_top"):
         f_col1, f_col2 = st.columns([3, 2])
         with f_col1:
@@ -141,6 +201,7 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             st.session_state["selected_term_id"] = selected_term_id
 
         term_row = master_df[master_df["term_id"] == selected_term_id].iloc[0]
+        course_id = str(term_row["course_id"])
         course_name = str(term_row["course_name"])
         lp = str(term_row["landing_page"])
         rec_start = str(term_row["recruitment_start"])
@@ -148,11 +209,38 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         eff_rec_end = min(rec_end, ref_date) if rec_start <= ref_date else rec_end
 
         lp_ga4 = ga4_df[ga4_df["landing_page"] == lp]
+        term_apps_rec = (
+            apps_df[
+                (apps_df["term_id"] == selected_term_id)
+                & (apps_df["course_id"] == course_id)
+                & (apps_df["date"] >= rec_start)
+                & (apps_df["date"] <= eff_rec_end)
+            ]
+            if not apps_df.empty
+            else pd.DataFrame()
+        )
+        term_ga4_rec = (
+            lp_ga4[(lp_ga4["date"] >= rec_start) & (lp_ga4["date"] <= eff_rec_end)]
+            if not lp_ga4.empty
+            else pd.DataFrame()
+        )
+
+        # 初期終了日は、GA4 と申込の両方が揃っている共通最新日に合わせる（電卓検算との一致優先）
+        default_end = max(rec_start, eff_rec_end)
+        if not term_apps_rec.empty and not term_ga4_rec.empty:
+            common_max = min(str(term_apps_rec["date"].max()), str(term_ga4_rec["date"].max()))
+            if rec_start <= common_max <= default_end:
+                default_end = common_max
+
         include_out_key = f"include_out_{selected_term_id}"
         include_out_current = bool(st.session_state.get(include_out_key, False))
-        if include_out_current and not lp_ga4.empty:
-            min_avail = min(rec_start, str(lp_ga4["date"].min()))
-            max_avail = max(eff_rec_end, str(lp_ga4["date"].max()))
+        if include_out_current:
+            min_avail, max_avail = _compute_safe_out_of_period_bounds(
+                term_row=term_row,
+                master_df=master_df,
+                lp_ga4=lp_ga4,
+                eff_rec_end=max(rec_start, eff_rec_end),
+            )
         else:
             min_avail = rec_start
             max_avail = max(rec_start, eff_rec_end)
@@ -160,28 +248,23 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         with f_col2:
             date_val = st.date_input(
                 "② 集計期間を選択",
-                value=(_str_to_date(rec_start), _str_to_date(max(rec_start, eff_rec_end))),
+                value=(_str_to_date(rec_start), _str_to_date(default_end)),
                 min_value=_str_to_date(min_avail),
                 max_value=_str_to_date(max_avail),
                 key=f"date_range_{selected_term_id}_{include_out_current}",
             )
-            if isinstance(date_val, tuple) and len(date_val) == 2:
-                start_dt, end_dt = date_val
-            elif isinstance(date_val, tuple) and len(date_val) == 1:
-                start_dt = end_dt = date_val[0]
-            else:
-                start_dt = end_dt = date_val
-            start_str = start_dt.strftime("%Y-%m-%d")
-            end_str = end_dt.strftime("%Y-%m-%d")
-            if start_str > end_str:
-                start_str, end_str = end_str, start_str
+            start_str, end_str = _parse_date_range_selection(date_val)
 
         st.checkbox(
             "募集期間外のトラフィックも含めて期間選択可能にする（デフォルト OFF）",
             value=False,
             key=include_out_key,
-            help="募集期間外は申込フォーム閉鎖中のため本申込 0 件です。OFF のままにすると募集期間内の正確な CVR を確認できます。",
+            help="募集期間外は申込フォーム閉鎖中のため本申込 0 件です。同一 LP を使う別募集回の期間は混入防止のため自動で除外されます。",
         )
+
+    if start_str is None or end_str is None:
+        st.info("集計期間が未選択です。上の **「② 集計期間を選択」** から開始日・終了日を選択してください。")
+        return
 
     # セクション A 用カード（③ チャネル絞り込みより上に配置し「動かない」誤認を防ぐ）
     sec_a_container = st.container(border=True, key="card_dash_sec_a")
@@ -210,6 +293,7 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         end_date=end_str,
         selected_channels=selected_channels,
         reference_date=ref_date,
+        master_df=master_df,
     )
 
     period_label = f"{start_str}〜{end_str}"
@@ -219,9 +303,14 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
     # =========================================================================
     with sec_a_container:
         if res.overall.includes_out_of_period:
+            extra_msg = (
+                f"（同一 LP の他募集回に属する {res.overall.excluded_other_term_ga4_days} 日分は混入防止のため自動除外済み）"
+                if res.overall.excluded_other_term_ga4_days > 0
+                else ""
+            )
             st.warning(
                 f"選択期間（{period_label}）に**募集期間外（{rec_start}〜{rec_end} の外）**が含まれています。"
-                "募集期間外は申込フォーム閉鎖中のため、CVR が低く表示されます。"
+                f"募集期間外は申込フォーム閉鎖中のため、CVR が低く表示されます。{extra_msg}"
             )
 
         render_section_header(
@@ -235,10 +324,15 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         )
 
         k1, k2, k3, k4, k5 = st.columns(5)
+        apps_display = (
+            "未取得（—）"
+            if res.overall.actual_applications is None
+            else fmt_int(res.overall.actual_applications)
+        )
         k1.metric(
             "実申込数",
-            fmt_int(res.overall.actual_applications),
-            help="申込システムの確定実数（真値）。チャネル別内訳なし。",
+            apps_display,
+            help="申込システムの確定実数（真値）。申込 CSV 未登録の場合は未取得（—）と表示します。",
         )
         k2.metric(
             "合計セッション",
@@ -248,7 +342,7 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         k3.metric(
             "全体実申込 CVR",
             fmt_pct(res.overall.overall_actual_cvr, 2, LABEL_NOT_CALCULABLE),
-            help="計算式: 申込システム実数 ÷ GA4 合計セッション数。下のチャネル別 GA4 CVR とは定義が異なります。",
+            help="計算式: 申込システム実数 ÷ GA4 合計セッション数（両データ共通日で照合）。下のチャネル別 GA4 CVR とは定義が異なります。",
         )
         ad_cost_display = (
             LABEL_MISSING
@@ -258,20 +352,27 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         k4.metric(
             "総広告費",
             ad_cost_display,
-            help="選択期間の広告実績合計費用。全稼働日が広告欠損の場合は欠損（—）と表示します。",
+            help="選択期間の広告実績合計費用。全稼働日が広告欠損・未登録の場合は欠損（—）と表示します。",
         )
         k5.metric(
             "GA4 計測率",
             fmt_pct(res.overall.ga4_measurement_rate, 1, LABEL_NOT_CALCULABLE),
-            help="計算式: 期間累計 GA4 本申込数 ÷ 期間累計申込システム実数。Cookie 同意・計測漏れにより通常 85〜92% 程度になります。",
+            help="計算式: 期間累計 GA4 本申込数 ÷ 期間累計申込システム実数（両データ共通日で照合）。通常 85〜92% 程度になります。",
         )
 
-        # PDF 静止画でもホバーなしで式・欠損・100%超の前提が伝わる常設キャプション
+        # PDF 静止画でもホバーなしで式・欠損・日付ズレ・100%超の前提が伝わる常設キャプション
         notes_a: list[str] = [
             "定義：全体実申込 CVR ＝ 実申込数 ÷ 合計セッション ／ GA4 計測率 ＝ GA4 本申込数 ÷ 実申込数"
         ]
+        if res.overall.actual_applications is None:
+            notes_a.append("⚠️ 選択期間の申込実績 CSV が未登録のため、実申込数・全体実申込 CVR・GA4 計測率は算出していません。")
+        elif res.overall.date_mismatch_days > 0:
+            notes_a.append(
+                f"⚠️ GA4 と申込実績で対象日が一致しない日が {res.overall.date_mismatch_days} 日あるため、"
+                f"全体実申込 CVR・GA4 計測率は両データ共通 {res.overall.common_days} 日分で算出しています。"
+            )
         if res.overall.total_ad_cost_jpy is None:
-            notes_a.append("⚠️ 選択期間は広告データ欠損日のため、総広告費は 0 補完せず「欠損（—）」としています。")
+            notes_a.append("⚠️ 選択期間は広告データ欠損・未登録のため、総広告費は 0 補完せず「欠損（—）」としています。")
         elif res.overall.ad_cost_missing_days > 0:
             notes_a.append(f"⚠️ 総広告費は広告欠損日（{res.overall.ad_cost_missing_days} 日）を除いた集計値です。")
         if (
@@ -286,18 +387,26 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         with st.expander(f"🔎 {BADGE_MEASUREMENT_RATE} 週次 GA4 計測率と日次ズレに関する補足", expanded=False):
             st.caption(
                 "1 日単位では計測タイミングのズレやばらつきにより一時的に GA4 本申込数が申込システム実数を上回る（100% 超）日があります。"
-                "誤読を防ぐため、計測率は期間累計および下の週次単位で確認する設計としています。"
+                "誤読を防ぐため、計測率は両データが存在する共通日のみで週次・期間累計算出しています。"
             )
             if not res.overall.weekly_measurement_df.empty:
                 wk_disp = res.overall.weekly_measurement_df.copy()
                 wk_disp["週開始日"] = wk_disp["week_start"]
-                wk_disp["申込実数"] = wk_disp["actual_applications"].map(fmt_int)
-                wk_disp["GA4本申込"] = wk_disp["ga4_submit"].map(fmt_int)
+                wk_disp["共通日数"] = wk_disp["common_days"].map(lambda v: f"{int(v)} 日")
+                wk_disp["片側欠損日"] = wk_disp["mismatch_days"].map(lambda v: f"{int(v)} 日")
+                wk_disp["申込実数"] = wk_disp["actual_applications"].map(
+                    lambda v: "未取得（—）" if pd.isna(v) else fmt_int(v)
+                )
+                wk_disp["GA4本申込"] = wk_disp["ga4_submit"].map(
+                    lambda v: "未取得（—）" if pd.isna(v) else fmt_int(v)
+                )
                 wk_disp["週次GA4計測率"] = wk_disp["measurement_rate"].map(
                     lambda v: fmt_pct(v, 1, LABEL_NOT_CALCULABLE)
                 )
                 st.dataframe(
-                    wk_disp[["週開始日", "申込実数", "GA4本申込", "週次GA4計測率"]],
+                    wk_disp[
+                        ["週開始日", "共通日数", "片側欠損日", "申込実数", "GA4本申込", "週次GA4計測率"]
+                    ],
                     width="stretch",
                     hide_index=True,
                 )
@@ -307,7 +416,7 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         _render_section_b(res, course_name, period_label)
 
     with st.container(border=True, key="card_dash_sec_c"):
-        _render_section_c(res, course_name, period_label)
+        _render_section_c(res, course_name, period_label, selected_channels)
 
 
 def _render_section_b(res, course_name: str, period_label: str) -> None:
@@ -337,6 +446,7 @@ def _render_section_b(res, course_name: str, period_label: str) -> None:
             title=f"流入チャネル別 アクセス数（セッション数）日次推移 {BADGE_GA4}",
             labels={"date": "日付", "sessions": "セッション数 (LP到達)", "channel_group": "流入チャネル"},
         )
+        fig_sess.update_traces(connectgaps=False)
         fig_sess.update_layout(
             hovermode="x unified",
             height=340,
@@ -382,9 +492,9 @@ def _render_section_b(res, course_name: str, period_label: str) -> None:
                 key="dashboard_smooth_cvr_7d",
             )
 
-        cvr_caption = f"{cvr_desc} ／ ※分母 0 の日は算出不可のためプロットしません。"
+        cvr_caption = f"{cvr_desc} ／ ※分母 0・欠損日は算出不可のためプロットしません。"
         if smooth_cvr_7d:
-            cvr_caption += " ／ ※7 日移動平均を表示中。"
+            cvr_caption += " ／ ※暦日 7 日移動平均を表示中（欠損・算出不可日は空白のまま維持）。"
         st.caption(cvr_caption)
 
         cvr_plot_df = res.channel_daily_df.copy()
@@ -393,7 +503,7 @@ def _render_section_b(res, course_name: str, period_label: str) -> None:
             if not non_unassigned.empty:
                 cvr_plot_df = non_unassigned
         cvr_plot_df["cvr_pct"] = cvr_plot_df[cvr_col].apply(
-            lambda v: float(v) * 100.0 if pd.notna(v) else None
+            lambda v: float(v) * 100.0 if pd.notna(v) else float("nan")
         )
         if smooth_cvr_7d:
             cvr_plot_df = _apply_rolling_7d(cvr_plot_df, "channel_group", "cvr_pct")
@@ -434,10 +544,13 @@ def _render_section_b(res, course_name: str, period_label: str) -> None:
                     lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
                 ),
                 "広告費": [
-                    fmt_jpy(c) if is_p else LABEL_NOT_APPLICABLE
-                    for c, is_p in zip(
+                    (LABEL_MISSING if pd.isna(c) and s == LABEL_MISSING else fmt_jpy(c))
+                    if is_p
+                    else LABEL_NOT_APPLICABLE
+                    for c, is_p, s in zip(
                         res.channel_summary_df["cost_jpy"],
                         res.channel_summary_df["is_paid"],
+                        res.channel_summary_df["cpa_status"],
                     )
                 ],
                 "主指標 CPA": [
@@ -456,9 +569,27 @@ def _render_section_b(res, course_name: str, period_label: str) -> None:
                 {
                     "日付": res.channel_daily_df["date"],
                     "流入チャネル": res.channel_daily_df["channel_group"],
-                    "セッション": res.channel_daily_df["sessions"].map(fmt_int),
-                    "フォーム遷移": res.channel_daily_df["form_start"].map(fmt_int),
-                    "GA4本申込": res.channel_daily_df["application_submit"].map(fmt_int),
+                    "セッション": [
+                        LABEL_MISSING if m else fmt_int(v)
+                        for v, m in zip(
+                            res.channel_daily_df["sessions"],
+                            res.channel_daily_df["is_ga4_missing"],
+                        )
+                    ],
+                    "フォーム遷移": [
+                        LABEL_MISSING if m else fmt_int(v)
+                        for v, m in zip(
+                            res.channel_daily_df["form_start"],
+                            res.channel_daily_df["is_ga4_missing"],
+                        )
+                    ],
+                    "GA4本申込": [
+                        LABEL_MISSING if m else fmt_int(v)
+                        for v, m in zip(
+                            res.channel_daily_df["application_submit"],
+                            res.channel_daily_df["is_ga4_missing"],
+                        )
+                    ],
                     "①フォーム遷移率": res.channel_daily_df["form_start_rate"].map(
                         lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
                     ),
@@ -486,23 +617,40 @@ def _render_section_b(res, course_name: str, period_label: str) -> None:
                 """
             )
 
-def _render_section_c(res, course_name: str, period_label: str) -> None:
+
+def _render_section_c(
+    res,
+    course_name: str,
+    period_label: str,
+    selected_channels: list[str] | None,
+) -> None:
     """セクション C：広告 CPA 分析（主指標：チャネル別 ／ 補助指標：媒体別）。"""
     render_section_header(
         title=f"セクション C：広告 CPA（1 件あたり獲得単価）分析（{course_name}｜{period_label}）",
         badges=[BADGE_CPA_GA4, BADGE_CPA_PLATFORM],
         note=(
             "広告費がかからない自然流入チャネル（Organic Search / Organic Social / Direct / Referral / Unassigned）では "
-            "CPA を算出せず「対象外（—）」とします。主指標（GA4 本申込ベース）と補助指標（媒体申告 CV ベース）をタブで分離表示しています。"
+            "CPA を算出せず「対象外（—）」とします。主指標（GA4 本申込ベース）と補助指標（媒体申告 CV ベース）をタブで分離表示しています（どちらも上のチャネル絞込に連動）。"
         ),
         box_variant="cpa",
     )
 
-    if res.missing_ads.all_affected_dates:
+    visible_missing_ad_dates = res.missing_ads.affected_dates_for_channels(selected_channels)
+    ga4_missing_dates_in_paid = (
+        sorted(res.paid_cpa_daily_df.loc[res.paid_cpa_daily_df["is_ga4_missing"], "date"].unique())
+        if not res.paid_cpa_daily_df.empty and "is_ga4_missing" in res.paid_cpa_daily_df.columns
+        else []
+    )
+    if visible_missing_ad_dates:
         st.warning(
-            f"⚠️ **広告実績データの欠損日を検知しました**（対象日：`{', '.join(res.missing_ads.all_affected_dates)}`）。  \n"
+            f"⚠️ **広告実績データの欠損日を検知しました**（対象日：`{', '.join(visible_missing_ad_dates)}`）。  \n"
             "ルールに従い 0 補完は行わず、日次グラフ・表では **「欠損（—）」** と表示し、"
             "期間合計 CPA は **欠損日の広告費（分子）と GA4 本申込数（分母）の両方を除外** して集計しています。"
+        )
+    if ga4_missing_dates_in_paid:
+        st.warning(
+            f"⚠️ **GA4 データの欠損日を検知しました**（対象日：`{', '.join(ga4_missing_dates_in_paid)}`）。  \n"
+            "広告費は記録されていますが同日の GA4 データが欠損しているため、期間 CPA の算出からは両側除外しています。"
         )
 
     tab_main, tab_sub = st.tabs(
@@ -546,8 +694,9 @@ def _render_section_c(res, course_name: str, period_label: str) -> None:
                     labels={"date": "日付", "cpa_ga4": "CPA (円)", "channel_group": "有料チャネル"},
                 )
                 fig_cpa_main.update_traces(connectgaps=False)
-                if res.missing_ads.all_affected_dates:
-                    _add_missing_date_markers(fig_cpa_main, res.missing_ads.all_affected_dates)
+                marker_dates = sorted(set(visible_missing_ad_dates) | set(ga4_missing_dates_in_paid))
+                if marker_dates:
+                    _add_missing_date_markers(fig_cpa_main, marker_dates)
                 fig_cpa_main.update_layout(
                     hovermode="x unified",
                     height=340,
@@ -586,7 +735,13 @@ def _render_section_c(res, course_name: str, period_label: str) -> None:
                                 res.paid_cpa_daily_df["is_ad_missing"],
                             )
                         ],
-                        "GA4本申込": res.paid_cpa_daily_df["application_submit"].map(fmt_int),
+                        "GA4本申込": [
+                            LABEL_MISSING if gm else fmt_int(v)
+                            for v, gm in zip(
+                                res.paid_cpa_daily_df["application_submit"],
+                                res.paid_cpa_daily_df["is_ga4_missing"],
+                            )
+                        ],
                         "日次 CPA": [
                             _format_cpa_cell(v, s)
                             for v, s in zip(
@@ -605,7 +760,7 @@ def _render_section_c(res, course_name: str, period_label: str) -> None:
             "主指標 CPA より安めに表示される点にご注意ください。"
         )
         if res.platform_daily_df.empty:
-            st.info("選択期間に広告媒体データがありません。")
+            st.info("選択中のチャネルまたは期間に広告媒体データがありません。")
         else:
             has_valid_sub_cpa = bool(res.platform_daily_df["cpa_platform"].notna().any())
             if not has_valid_sub_cpa:
@@ -633,8 +788,8 @@ def _render_section_c(res, course_name: str, period_label: str) -> None:
                     labels={"date": "日付", "cpa_platform": "媒体 CPA (円)", "platform": "広告媒体"},
                 )
                 fig_cpa_sub.update_traces(connectgaps=False)
-                if res.missing_ads.all_affected_dates:
-                    _add_missing_date_markers(fig_cpa_sub, res.missing_ads.all_affected_dates)
+                if visible_missing_ad_dates:
+                    _add_missing_date_markers(fig_cpa_sub, visible_missing_ad_dates)
                 fig_cpa_sub.update_layout(
                     hovermode="x unified",
                     height=340,
@@ -646,6 +801,9 @@ def _render_section_c(res, course_name: str, period_label: str) -> None:
                 {
                     "広告媒体": res.platform_summary_df["platform"],
                     "対応チャネル": res.platform_summary_df["mapped_channel"],
+                    "対象日数": res.platform_summary_df["recorded_days"].map(
+                        lambda v: f"{int(v)} 日"
+                    ),
                     "表示回数": res.platform_summary_df["impressions"].map(fmt_int),
                     "クリック数": res.platform_summary_df["clicks"].map(fmt_int),
                     "CTR": res.platform_summary_df["ctr"].map(

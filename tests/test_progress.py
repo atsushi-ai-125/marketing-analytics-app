@@ -11,7 +11,9 @@ import pytest
 from src.analytics.constants import (
     STATUS_ACHIEVED,
     STATUS_DELAYED,
+    STATUS_INDETERMINATE,
     STATUS_MISSED,
+    STATUS_NO_DATA,
     STATUS_NOT_STARTED,
     STATUS_ON_TRACK,
     STATUS_WARNING,
@@ -31,7 +33,7 @@ from src.ingestion.loader import ingest_files
 
 
 def test_classify_pace_status_exact_boundaries():
-    assert classify_pace_status(None) == STATUS_NOT_STARTED
+    assert classify_pace_status(None) == STATUS_INDETERMINATE
     assert classify_pace_status(0.899) == STATUS_DELAYED
     assert classify_pace_status(0.900) == STATUS_WARNING
     assert classify_pace_status(0.949) == STATUS_WARNING
@@ -189,3 +191,156 @@ def test_real_dummy_data_progress_classification(tmp_path: Path):
     a_spring = table[table["term_id"] == "A-2026S"].iloc[0]
     assert a_spring["status"] == STATUS_ACHIEVED
     assert a_spring["actual_applications"] == 9574
+
+
+def test_missing_apps_partial_apps_zero_expected_share_and_deadline_boundary():
+    """申込未取得・一部欠損・締切日統一・参考基準0・不完全過去回除外・広告欠損反映を検証する。"""
+    master = pd.DataFrame(
+        [
+            # 申込日次が 1 日しかなく不完全な完了回 -> 標本除外されるべき
+            {
+                "term_id": "PAST-INCOMPLETE",
+                "course_id": "C001",
+                "course_name": "不完全過去回",
+                "landing_page": "/c1/",
+                "term_name": "Past",
+                "recruitment_start": "2026-01-01",
+                "recruitment_end": "2026-01-04",
+                "course_start": "2026-01-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+            # 初日 0 件、2〜4日目に申込が集中する完全完了回 -> 経過25%で S(0.25)=0.0
+            {
+                "term_id": "PAST-ZERO-DAY1",
+                "course_id": "C002",
+                "course_name": "初日0件過去回",
+                "landing_page": "/c2/",
+                "term_name": "Past",
+                "recruitment_start": "2026-02-01",
+                "recruitment_end": "2026-02-04",
+                "course_start": "2026-02-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+            # 基準日 (2026-10-04) == 募集終了日 -> カーブ・進捗表とも「終了」として統一
+            {
+                "term_id": "T-DEADLINE",
+                "course_id": "C003",
+                "course_name": "締切当日回",
+                "landing_page": "/c3/",
+                "term_name": "2026A",
+                "recruitment_start": "2026-10-01",
+                "recruitment_end": "2026-10-04",
+                "course_start": "2026-10-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+            # 募集中（4日中1日経過 -> elapsed_ratio=0.25）で参考基準 S(0.25)=0 になる回
+            {
+                "term_id": "T-ACTIVE-ZERO-REF",
+                "course_id": "C004",
+                "course_name": "基準0募集中回",
+                "landing_page": "/c4/",
+                "term_name": "2026A",
+                "recruitment_start": "2026-10-04",
+                "recruitment_end": "2026-10-07",
+                "course_start": "2026-10-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+            # 申込未取得（0行）かつ GA4 有料流入あり・広告 0 行の募集中回
+            {
+                "term_id": "T-NO-DATA",
+                "course_id": "C005",
+                "course_name": "申込未取得回",
+                "landing_page": "/c5/",
+                "term_name": "2026A",
+                "recruitment_start": "2026-10-01",
+                "recruitment_end": "2026-10-10",
+                "course_start": "2026-10-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+            # 申込が一部日（10/04）未取得の募集中回 -> 判定不可 & 直近7日平均が有効日数で算出
+            {
+                "term_id": "T-PARTIAL-APPS",
+                "course_id": "C006",
+                "course_name": "申込一部欠損回",
+                "landing_page": "/c6/",
+                "term_name": "2026A",
+                "recruitment_start": "2026-10-01",
+                "recruitment_end": "2026-10-10",
+                "course_start": "2026-10-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+        ]
+    )
+    apps = pd.DataFrame(
+        [
+            # PAST-INCOMPLETE: 初日のみ
+            {"date": "2026-01-01", "course_id": "C001", "term_id": "PAST-INCOMPLETE", "applications": 50},
+            # PAST-ZERO-DAY1: 初日 0 件、2〜4日目で計 100 件
+            {"date": "2026-02-01", "course_id": "C002", "term_id": "PAST-ZERO-DAY1", "applications": 0},
+            {"date": "2026-02-02", "course_id": "C002", "term_id": "PAST-ZERO-DAY1", "applications": 30},
+            {"date": "2026-02-03", "course_id": "C002", "term_id": "PAST-ZERO-DAY1", "applications": 30},
+            {"date": "2026-02-04", "course_id": "C002", "term_id": "PAST-ZERO-DAY1", "applications": 40},
+            # T-DEADLINE: 締切当日までに 96 件（達成率 96% -> 終了（未達））、誤 course_id 行も混入させて除外確認
+            {"date": "2026-10-01", "course_id": "C003", "term_id": "T-DEADLINE", "applications": 0},
+            {"date": "2026-10-02", "course_id": "C003", "term_id": "T-DEADLINE", "applications": 30},
+            {"date": "2026-10-03", "course_id": "C003", "term_id": "T-DEADLINE", "applications": 30},
+            {"date": "2026-10-04", "course_id": "C003", "term_id": "T-DEADLINE", "applications": 36},
+            {"date": "2026-10-04", "course_id": "C999", "term_id": "T-DEADLINE", "applications": 500},
+            # T-ACTIVE-ZERO-REF: 10/04 に 5 件
+            {"date": "2026-10-04", "course_id": "C004", "term_id": "T-ACTIVE-ZERO-REF", "applications": 5},
+            # T-PARTIAL-APPS: 10/01〜10/03 のみ各 10 件（10/04 が未取得）
+            {"date": "2026-10-01", "course_id": "C006", "term_id": "T-PARTIAL-APPS", "applications": 10},
+            {"date": "2026-10-02", "course_id": "C006", "term_id": "T-PARTIAL-APPS", "applications": 10},
+            {"date": "2026-10-03", "course_id": "C006", "term_id": "T-PARTIAL-APPS", "applications": 10},
+        ]
+    )
+    ga4 = pd.DataFrame(
+        [
+            {"date": "2026-10-02", "landing_page": "/c5/", "channel_group": "Paid Search", "sessions": 100, "form_start": 10},
+            {"date": "2026-10-04", "landing_page": "/c6/", "channel_group": "Organic Search", "sessions": 100, "form_start": 10},
+        ]
+    )
+    ads = pd.DataFrame(
+        columns=["date", "platform", "campaign_name", "course_id", "term_id", "impressions", "clicks", "cost_jpy", "platform_conversions"]
+    )
+
+    table, model = compute_term_progress_table(
+        master, apps, ads, reference_date="2026-10-04", ga4_df=ga4
+    )
+
+    # PAST-INCOMPLETE は日次欠損のため標本除外され、PAST-ZERO-DAY1 と T-DEADLINE のみが標本
+    assert "PAST-INCOMPLETE" not in model.completed_term_ids
+    assert any(tid == "PAST-INCOMPLETE" for tid, _ in model.excluded_terms)
+    assert set(model.completed_term_ids) == {"PAST-ZERO-DAY1", "T-DEADLINE"}
+
+    # 締切当日回は終了（未達）であり、誤 course_id の 500 件は二重計上されていない
+    dead = table[table["term_id"] == "T-DEADLINE"].iloc[0]
+    assert dead["term_state"] == "終了"
+    assert dead["actual_applications"] == 96
+    assert dead["status"] == STATUS_MISSED
+
+    # 参考基準 S(0.25)=0 の募集中回は「募集前」にならず「判定不可」
+    zref = table[table["term_id"] == "T-ACTIVE-ZERO-REF"].iloc[0]
+    assert zref["term_state"] == "募集中"
+    assert zref["expected_achievement_rate"] == 0.0
+    assert zref["status"] == STATUS_INDETERMINATE
+
+    # 申込未取得回は「遅れ」にならず「データ未取得」、広告未登録（GA4有料流入あり）で広告費は欠損扱い
+    nodata = table[table["term_id"] == "T-NO-DATA"].iloc[0]
+    assert nodata["status"] == STATUS_NO_DATA
+    assert pd.isna(nodata["actual_applications"])
+    assert bool(nodata["ad_cost_is_missing"]) is True
+    assert pd.isna(nodata["actual_ad_cost_jpy"])
+    assert pd.isna(nodata["budget_utilization"])
+
+    # 一部日欠損回は判定不可になり、直近7日平均は欠損日を含めず 30/3 = 10.0 件/日
+    partial = table[table["term_id"] == "T-PARTIAL-APPS"].iloc[0]
+    assert partial["apps_missing_days"] == 1
+    assert partial["status"] == STATUS_INDETERMINATE
+    assert pytest.approx(partial["recent_7d_avg"], abs=1e-9) == 10.0
