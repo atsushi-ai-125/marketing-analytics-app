@@ -13,7 +13,7 @@ import streamlit as st
 
 from src.analytics.constants import DATASET_DISPLAY_ORDER, DATASET_LABELS
 from src.db.repository import load_import_logs
-from src.ingestion.loader import ingest_files
+from src.ingestion.loader import ingest_files, run_post_import_checks
 from src.ingestion.validators import detect_dataset_type, read_raw_csv
 from src.ui.components import (
     clear_data_cache,
@@ -25,6 +25,7 @@ from src.ui.components import (
 
 _LOG_STATUS_LABELS: dict[str, str] = {
     "success": "✅ 成功",
+    "warning": "⚠️ 警告あり",
     "error": "❌ エラー",
 }
 
@@ -119,6 +120,8 @@ def render_page_import() -> None:
                 report = ingest_files(staged_payloads, db_path=db_path)
                 clear_data_cache()
                 st.session_state["last_import_report"] = report
+            # サイドバーの基準日・登録件数・最終更新を最新状態へ即座に同期する
+            st.rerun()
 
         # 直近の実行レポート表示
         last_report = st.session_state.get("last_import_report")
@@ -180,6 +183,19 @@ def render_page_import() -> None:
                 }
             )
         st.dataframe(pd.DataFrame(status_rows), width="stretch", hide_index=True)
+
+        # 現在の DB 状態に対する横断整合性・欠損チェック結果を常設表示（再訪時も確認可能）
+        if summary.get("has_core_data"):
+            current_checks = run_post_import_checks(db_path=db_path)
+            if current_checks.warnings:
+                with st.expander(
+                    f"⚠️ 現在のデータに対する整合性・欠損警告（{len(current_checks.warnings)} 件）",
+                    expanded=True,
+                ):
+                    for w in current_checks.warnings:
+                        st.markdown(f"- ⚠️ {w}")
+            else:
+                st.caption("✅ 現在の登録データに整合性エラー・欠損日警告はありません。")
 
         # 取り込み履歴（import_logs）
         logs_df = load_import_logs(db_path, limit=20)

@@ -434,7 +434,14 @@ def get_database_summary(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, obj
             ).fetchone()
             tables_info[table] = {"rows": cnt, "min_date": min_d, "max_date": max_d}
         last_log = conn.execute(
-            "SELECT imported_at FROM import_logs ORDER BY id DESC LIMIT 1"
+            """
+            SELECT imported_at
+            FROM import_logs
+            WHERE status IN ('success', 'warning')
+              AND dataset_type != 'cross_check'
+            ORDER BY id DESC
+            LIMIT 1
+            """
         ).fetchone()
         last_imported_at = last_log[0] if last_log else None
 

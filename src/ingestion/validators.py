@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import csv
 import io
 import re
 from dataclasses import dataclass, field
@@ -77,6 +78,7 @@ NULL_TOKENS = {"", "na", "n/a", "null", "none", "nan"}
 RE_YYYYMMDD = re.compile(r"^\d{8}$")
 RE_YYYY_MM_DD = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 RE_INT = re.compile(r"^-?\d+$")
+SQLITE_INT64_MAX = (1 << 63) - 1
 
 
 @dataclass
@@ -114,11 +116,48 @@ def read_raw_csv(source: Path | str | bytes | BinaryIO) -> pd.DataFrame:
     if not text.strip():
         raise ValueError("CSV ファイルが空です。")
 
+    # 行単位の列数一致と、空白除去後の重複ヘッダーを事前に厳密検証する
+    reader = csv.reader(io.StringIO(text))
+    try:
+        raw_header = next(reader)
+    except StopIteration as exc:
+        raise ValueError("CSV ファイルにヘッダー行がありません。") from exc
+
+    stripped_header = [str(c).strip() for c in raw_header]
+    expected_cols = len(stripped_header)
+    if expected_cols == 0:
+        raise ValueError("CSV ファイルのヘッダーが空です。")
+
+    seen_cols: set[str] = set()
+    dup_cols: list[str] = []
+    for col in stripped_header:
+        if col in seen_cols and col not in dup_cols:
+            dup_cols.append(col)
+        seen_cols.add(col)
+    if dup_cols:
+        raise ValueError(
+            f"CSV ヘッダーに重複する列名があります（前後空白除去後）: {dup_cols}"
+        )
+
+    bad_width_rows: list[str] = []
+    for row_num, row in enumerate(reader, start=2):
+        # 末尾の完全空行は pandas と同じく無視する
+        if not row or (len(row) == 1 and row[0].strip() == ""):
+            continue
+        if len(row) != expected_cols:
+            bad_width_rows.append(f"行{row_num}({len(row)}列)")
+    if bad_width_rows:
+        raise ValueError(
+            f"CSV の列数がヘッダー（{expected_cols} 列）と一致しない行が {len(bad_width_rows)} 件あります"
+            f"（例: {', '.join(bad_width_rows[:5])}）。"
+        )
+
     df = pd.read_csv(
         io.StringIO(text),
         dtype=str,
         keep_default_na=False,
         na_filter=False,
+        index_col=False,
     )
     df.columns = [str(c).strip() for c in df.columns]
     return df
@@ -217,7 +256,7 @@ def _parse_non_negative_int(
             parsed.append(0)
             continue
         val = int(raw)
-        if val < min_value:
+        if val < min_value or val > SQLITE_INT64_MAX:
             bad_examples.append(f"行{row_num}={val}")
             parsed.append(0)
             continue
@@ -225,7 +264,11 @@ def _parse_non_negative_int(
 
     errors: list[str] = []
     if bad_examples:
-        cond = "1 以上の整数" if min_value == 1 else "0 以上の整数"
+        cond = (
+            f"1 以上 {SQLITE_INT64_MAX:,} 以下の整数"
+            if min_value == 1
+            else f"0 以上 {SQLITE_INT64_MAX:,} 以下の整数"
+        )
         errors.append(
             f"列 '{col_name}' に不正な数値が {len(bad_examples)} 件あります"
             f"（期待: {cond}、例: {', '.join(bad_examples[:5])}）。"

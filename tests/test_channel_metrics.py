@@ -269,3 +269,241 @@ def test_missing_ad_day_only_returns_none_total_ad_cost():
     )
     assert res_full.overall.total_ad_cost_jpy == 48000
     assert res_full.overall.ad_cost_missing_days == 1
+
+
+def test_overall_cvr_and_weekly_measurement_align_common_dates_and_handle_missing_apps():
+    """GA4 だけ先行更新された日や申込未登録時に、共通日照合と未取得扱いが行われること（#3）。"""
+    term_row, ga4, ads, apps = _build_synthetic_fixture()
+    # 申込は 8/24〜8/25 のみ（8/26 が未更新）
+    apps_behind = apps[apps["date"] <= "2026-08-25"].copy()
+
+    res = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads,
+        apps_full_df=apps_behind,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=None,
+        reference_date="2026-08-26",
+    )
+    # 共通日は 8/24 と 8/25 の 2 日間（sessions: 600+250=850, submit: 26+25=51, apps: 30+28=58）
+    assert res.overall.common_days == 2
+    assert res.overall.date_mismatch_days == 1
+    assert pytest.approx(res.overall.overall_actual_cvr, abs=1e-9) == 58 / 850
+    assert pytest.approx(res.overall.ga4_measurement_rate, abs=1e-9) == 51 / 58
+    wk = res.overall.weekly_measurement_df.iloc[0]
+    assert wk["common_days"] == 2
+    assert wk["mismatch_days"] == 1
+    assert pytest.approx(wk["measurement_rate"], abs=1e-9) == 51 / 58
+
+    # 申込 CSV が丸ごと未登録のときは実申込 None、CVR・計測率 None
+    empty_apps = apps.iloc[0:0].copy()
+    res_no_apps = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads,
+        apps_full_df=empty_apps,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=None,
+        reference_date="2026-08-26",
+    )
+    assert res_no_apps.overall.actual_applications is None
+    assert res_no_apps.overall.overall_actual_cvr is None
+    assert res_no_apps.overall.ga4_measurement_rate is None
+    assert pd.isna(res_no_apps.overall.weekly_measurement_df.iloc[0]["measurement_rate"])
+
+
+def test_out_of_period_excludes_other_term_on_same_lp():
+    """同一 LP を使う別募集回（春回）の GA4 実績が、秋回の期間外表示に混入しないこと（#4）。"""
+    term_autumn, ga4, ads, apps = _build_synthetic_fixture()
+    master = pd.DataFrame(
+        [
+            {
+                "term_id": "A-2026S",
+                "course_id": "C001",
+                "course_name": "講座A",
+                "landing_page": "/course-a/",
+                "term_name": "2026 Spring",
+                "recruitment_start": "2026-03-01",
+                "recruitment_end": "2026-03-31",
+                "course_start": "2026-04-20",
+                "target_applications": 1000,
+                "ad_budget_jpy": 500000,
+            },
+            term_autumn.to_dict(),
+        ]
+    )
+    spring_ga4 = pd.DataFrame(
+        [
+            {
+                "date": "2026-03-15",
+                "landing_page": "/course-a/",
+                "channel_group": "Organic Search",
+                "sessions": 9999,
+                "total_users": 8000,
+                "new_users": 7000,
+                "engaged_sessions": 6000,
+                "form_start": 500,
+                "application_submit": 200,
+            }
+        ]
+    )
+    ga4_with_spring = pd.concat([spring_ga4, ga4], ignore_index=True)
+
+    res = analyze_term_dashboard(
+        term_row=term_autumn,
+        ga4_full_df=ga4_with_spring,
+        ads_full_df=ads,
+        apps_full_df=apps,
+        start_date="2026-03-01",
+        end_date="2026-08-26",
+        selected_channels=None,
+        reference_date="2026-08-26",
+        master_df=master,
+    )
+    assert res.overall.excluded_other_term_ga4_days == 1
+    # 春回の 9999 sessions は除外され、秋回の期間外 (8/23: 500) + 期間内 (1000) = 1500 のみ
+    assert res.overall.total_sessions == 1500
+    assert res.overall.total_ga4_submit == 56
+
+
+def test_completely_missing_ads_inner_platform_gap_ga4_missing_and_channel_filter():
+    """広告全体未登録(#5)・媒体中抜け(#6)・GA4欠損日の広告費保持(#7)・媒体CPA絞込(#14)・移動平均(#13)を検証。"""
+    from src.ui.page_dashboard import _apply_rolling_7d
+
+    term_row, ga4, ads, apps = _build_synthetic_fixture()
+
+    # #5: 広告 0 行でも GA4 に有料流入があれば欠損検知され、総広告費は None・CPA は欠損
+    res_no_ads = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads.iloc[0:0].copy(),
+        apps_full_df=apps,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=None,
+        reference_date="2026-08-26",
+    )
+    assert res_no_ads.overall.total_ad_cost_jpy is None
+    assert len(res_no_ads.missing_ads.full_missing_dates) == 3
+    ps_no_ads = res_no_ads.paid_cpa_summary_df[
+        res_no_ads.paid_cpa_summary_df["channel_group"] == "Paid Search"
+    ].iloc[0]
+    assert ps_no_ads["cpa_status"] == LABEL_MISSING
+
+    # #6: 8/25 に Meta のみ存在し X が中抜け（8/24 と 8/26 に X あり）-> Paid Social の 8/25 は両側除外
+    ads_x_gap = pd.concat(
+        [
+            ads,
+            pd.DataFrame(
+                [
+                    {
+                        "date": "2026-08-25",
+                        "platform": "Google広告",
+                        "campaign_name": "A-2026A_検索",
+                        "course_id": "C001",
+                        "term_id": "A-2026A",
+                        "impressions": 1000,
+                        "clicks": 100,
+                        "cost_jpy": 15000,
+                        "platform_conversions": 12,
+                    },
+                    {
+                        "date": "2026-08-25",
+                        "platform": "Meta広告",
+                        "campaign_name": "A-2026A_SNS",
+                        "course_id": "C001",
+                        "term_id": "A-2026A",
+                        "impressions": 1000,
+                        "clicks": 50,
+                        "cost_jpy": 5000,
+                        "platform_conversions": 3,
+                    },
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    res_gap = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads_x_gap,
+        apps_full_df=apps,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=None,
+        reference_date="2026-08-26",
+    )
+    assert res_gap.missing_ads.missing_by_channel["Paid Search"] == []
+    assert res_gap.missing_ads.missing_by_channel["Paid Social"] == ["2026-08-25"]
+    psoc_gap = res_gap.paid_cpa_summary_df[
+        res_gap.paid_cpa_summary_df["channel_group"] == "Paid Social"
+    ].iloc[0]
+    assert psoc_gap["excluded_missing_days"] == 1
+    assert psoc_gap["cost_jpy"] == 18000  # 8/25 の Meta 5,000円も両側除外
+
+    # #7: GA4 行が丸ごと欠けた日（8/26 の GA4 削除）でも広告費行が落ちず GA4 欠損として除外されること
+    ga4_missing_day = ga4[ga4["date"] != "2026-08-26"].copy()
+    res_ga4_miss = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4_missing_day,
+        ads_full_df=ads,
+        apps_full_df=apps,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=None,
+        reference_date="2026-08-26",
+    )
+    day26_ps = res_ga4_miss.paid_cpa_daily_df[
+        (res_ga4_miss.paid_cpa_daily_df["channel_group"] == "Paid Search")
+        & (res_ga4_miss.paid_cpa_daily_df["date"] == "2026-08-26")
+    ].iloc[0]
+    assert bool(day26_ps["is_ga4_missing"]) is True
+    assert day26_ps["cost_jpy"] == 15000
+    assert day26_ps["cpa_status"] == LABEL_MISSING
+    ps_sum_miss = res_ga4_miss.paid_cpa_summary_df[
+        res_ga4_miss.paid_cpa_summary_df["channel_group"] == "Paid Search"
+    ].iloc[0]
+    assert ps_sum_miss["excluded_ga4_missing_days"] == 1
+
+    # #14: Paid Search のみに絞り込むと媒体別 CPA も Google広告 のみになること
+    res_filtered = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads,
+        apps_full_df=apps,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=["Paid Search"],
+        reference_date="2026-08-26",
+    )
+    assert list(res_filtered.platform_summary_df["platform"]) == ["Google広告"]
+
+    res_empty_sel = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4,
+        ads_full_df=ads,
+        apps_full_df=apps,
+        start_date="2026-08-24",
+        end_date="2026-08-26",
+        selected_channels=[],
+        reference_date="2026-08-26",
+    )
+    assert res_empty_sel.platform_summary_df.empty
+
+    # #13: 暦日 7 日移動平均でも元値が NaN（欠損日）の日は NaN のまま残ること
+    roll_in = pd.DataFrame(
+        [
+            {"date": "2026-08-01", "channel_group": "Paid Search", "cpa_ga4": 1000.0},
+            {"date": "2026-08-02", "channel_group": "Paid Search", "cpa_ga4": float("nan")},
+            {"date": "2026-08-20", "channel_group": "Paid Search", "cpa_ga4": 4000.0},
+        ]
+    )
+    roll_out = _apply_rolling_7d(roll_in, "channel_group", "cpa_ga4")
+    assert pd.isna(roll_out.loc[roll_out["date"] == "2026-08-02", "cpa_ga4"].iloc[0])
+    # 8/20 は 8/01 から 19 日離れているので 7 暦日窓では 8/01 を含めず 4000.0 になること
+    assert pytest.approx(
+        roll_out.loc[roll_out["date"] == "2026-08-20", "cpa_ga4"].iloc[0], abs=1e-9
+    ) == 4000.0

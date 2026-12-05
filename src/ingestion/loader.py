@@ -12,8 +12,10 @@ from src.analytics.constants import (
     DATASET_ADS_DAILY,
     DATASET_APPLICATIONS_DAILY,
     DATASET_COURSE_MASTER,
+    DATASET_CROSS_CHECK,
     DATASET_GA4_DAILY,
     INGESTION_ORDER,
+    PAID_CHANNELS,
     PLATFORM_TO_CHANNEL,
 )
 from src.db.repository import (
@@ -101,20 +103,49 @@ def run_post_import_checks(db_path: Path | str = DEFAULT_DB_PATH) -> CrossTableC
         return report
 
     known_terms = set(master["term_id"])
+    term_to_course = {
+        str(r.term_id): str(r.course_id) for r in master.itertuples(index=False)
+    }
     known_lps = set(master["landing_page"])
 
-    # 1. 参照整合性チェック
+    # 1. 参照整合性チェック（(course_id, term_id) の組で照合）
     if not ads.empty:
         unknown_ads_terms = sorted(set(ads["term_id"]) - known_terms)
         if unknown_ads_terms:
             report.warnings.append(
                 f"ads_daily にマスタ未登録の term_id があります: {unknown_ads_terms}"
             )
+        mismatched_ads = sorted(
+            {
+                (str(r.course_id), str(r.term_id), term_to_course[str(r.term_id)])
+                for r in ads.itertuples(index=False)
+                if str(r.term_id) in term_to_course
+                and str(r.course_id) != term_to_course[str(r.term_id)]
+            }
+        )
+        if mismatched_ads:
+            samples = [f"{tid}(実績:{cid} ≠ マスタ:{exp})" for cid, tid, exp in mismatched_ads[:5]]
+            report.warnings.append(
+                f"ads_daily にマスタの course_id と一致しない行があります（集計対象外）: {', '.join(samples)}"
+            )
     if not apps.empty:
         unknown_app_terms = sorted(set(apps["term_id"]) - known_terms)
         if unknown_app_terms:
             report.warnings.append(
                 f"applications_daily にマスタ未登録の term_id があります: {unknown_app_terms}"
+            )
+        mismatched_apps = sorted(
+            {
+                (str(r.course_id), str(r.term_id), term_to_course[str(r.term_id)])
+                for r in apps.itertuples(index=False)
+                if str(r.term_id) in term_to_course
+                and str(r.course_id) != term_to_course[str(r.term_id)]
+            }
+        )
+        if mismatched_apps:
+            samples = [f"{tid}(実績:{cid} ≠ マスタ:{exp})" for cid, tid, exp in mismatched_apps[:5]]
+            report.warnings.append(
+                f"applications_daily にマスタの course_id と一致しない行があります（集計対象外）: {', '.join(samples)}"
             )
     if not ga4.empty:
         unknown_lps = sorted(set(ga4["landing_page"]) - known_lps)
@@ -179,6 +210,7 @@ def run_post_import_checks(db_path: Path | str = DEFAULT_DB_PATH) -> CrossTableC
 
         term_apps = apps[
             (apps["term_id"] == term.term_id)
+            & (apps["course_id"] == term.course_id)
             & (apps["date"] >= term.recruitment_start)
             & (apps["date"] <= effective_end)
         ]
@@ -189,6 +221,7 @@ def run_post_import_checks(db_path: Path | str = DEFAULT_DB_PATH) -> CrossTableC
         ]
         term_ads = ads_with_ch[
             (ads_with_ch["term_id"] == term.term_id)
+            & (ads_with_ch["course_id"] == term.course_id)
             & (ads_with_ch["date"] >= term.recruitment_start)
             & (ads_with_ch["date"] <= effective_end)
         ]
@@ -197,8 +230,32 @@ def run_post_import_checks(db_path: Path | str = DEFAULT_DB_PATH) -> CrossTableC
         if not active_dates:
             continue
 
-        # 広告出稿がある募集回で、他データが存在するのに広告データが 0 件の日を検知
-        if not term_ads.empty:
+        # 広告出稿がある募集回、または GA4 に有料チャネル流入があるのに広告データが未登録の日を検知
+        if term_ads.empty:
+            paid_ga4_dates = sorted(
+                set(
+                    term_ga4.loc[
+                        term_ga4["channel_group"].isin(PAID_CHANNELS)
+                        & (term_ga4["sessions"] > 0),
+                        "date",
+                    ]
+                )
+            )
+            if paid_ga4_dates:
+                for d in paid_ga4_dates:
+                    report.missing_ad_days.append(
+                        MissingAdDay(
+                            term_id=term.term_id,
+                            course_name=term.course_name,
+                            date=d,
+                            scope="全広告媒体（未登録）",
+                        )
+                    )
+                report.warnings.append(
+                    f"広告実績データが未登録の募集回を検知 ({term.term_id}): "
+                    f"GA4 に有料流入がある {len(paid_ga4_dates)} 日分の広告実績がありません（0 補完せず欠損扱い）。"
+                )
+        else:
             ad_dates = set(term_ads["date"])
             missing_full_dates = sorted(active_dates - ad_dates)
             for d in missing_full_dates:
@@ -211,23 +268,39 @@ def run_post_import_checks(db_path: Path | str = DEFAULT_DB_PATH) -> CrossTableC
                     )
                 )
 
-            # 片方の有料チャネルだけ欠落した日も検知
-            present_channels = sorted(c for c in term_ads["channel_group"].dropna().unique())
-            for ch in present_channels:
-                ch_dates = set(term_ads.loc[term_ads["channel_group"] == ch, "date"])
-                partial_missing = sorted((ad_dates - ch_dates) & active_dates)
-                for d in partial_missing:
+            # 媒体単位の中抜け欠損（最初〜最後の出稿日の間で途中の日だけ欠落）を検知
+            # ※末尾での停止（意図的な配信停止）を誤検知しないための設計
+            for plat, p_grp in term_ads.groupby("platform"):
+                p_dates = sorted(set(p_grp["date"]))
+                if len(p_dates) < 2:
+                    continue
+                first_d, last_d = p_dates[0], p_dates[-1]
+                p_date_set = set(p_dates)
+                inner_missing = sorted(
+                    d
+                    for d in (ad_dates & active_dates)
+                    if first_d < d < last_d and d not in p_date_set
+                )
+                for d in inner_missing:
                     report.missing_ad_days.append(
                         MissingAdDay(
                             term_id=term.term_id,
                             course_name=term.course_name,
                             date=d,
-                            scope=ch,
+                            scope=f"{plat}（中抜け）",
                         )
                     )
 
         # 申込実績の欠損日検知（GA4 フォーム遷移や広告があるのに applications が 0 件の日）
-        if not term_apps.empty:
+        if term_apps.empty:
+            ga4_active_form = set(term_ga4.loc[term_ga4["form_start"] > 0, "date"])
+            expected_app_dates = ga4_active_form.union(set(term_ads["date"]))
+            if expected_app_dates:
+                report.warnings.append(
+                    f"申込実績データが未登録の募集回を検知 ({term.term_id}): "
+                    f"GA4 フォーム遷移または広告実績がある {len(expected_app_dates)} 日分の申込実績がありません。"
+                )
+        else:
             ga4_active_form = set(term_ga4.loc[term_ga4["form_start"] > 0, "date"])
             expected_app_dates = ga4_active_form.union(set(term_ads["date"]))
             missing_app_dates = sorted(expected_app_dates - set(term_apps["date"]))
@@ -240,6 +313,9 @@ def run_post_import_checks(db_path: Path | str = DEFAULT_DB_PATH) -> CrossTableC
     if report.missing_ad_days:
         by_date: dict[str, list[str]] = {}
         for item in report.missing_ad_days:
+            if item.scope == "全広告媒体（未登録）":
+                # 募集回全体未登録は上で集約警告済みのため日次連打を避ける
+                continue
             by_date.setdefault(item.date, []).append(f"{item.term_id}({item.scope})")
         for d, targets in sorted(by_date.items()):
             report.warnings.append(
@@ -296,6 +372,43 @@ def ingest_single_csv(
             notices=val.notices,
         )
 
+    # マスタ登録済みの場合、既存 term_id に対する course_id 不一致行は取り込み時に拒否して二重計上を防ぐ
+    if val.dataset_type in (DATASET_ADS_DAILY, DATASET_APPLICATIONS_DAILY):
+        master_df = load_course_master(db_path)
+        if not master_df.empty:
+            term_to_course = {
+                str(r.term_id): str(r.course_id) for r in master_df.itertuples(index=False)
+            }
+            mismatched_rows: list[str] = []
+            for idx, r in enumerate(val.normalized_df.itertuples(index=False), start=2):
+                tid = str(r.term_id)
+                cid = str(r.course_id)
+                if tid in term_to_course and cid != term_to_course[tid]:
+                    mismatched_rows.append(
+                        f"行{idx}({tid}: {cid} ≠ マスタ {term_to_course[tid]})"
+                    )
+            if mismatched_rows:
+                err_msg = (
+                    f"マスタの (course_id, term_id) と一致しない行が {len(mismatched_rows)} 件あるため"
+                    f"取り込みを中止しました（例: {', '.join(mismatched_rows[:5])}）。"
+                )
+                log_import(
+                    dataset_type=val.dataset_type,
+                    file_name=resolved_name,
+                    rows_processed=0,
+                    status="error",
+                    warnings=[err_msg] + val.warnings,
+                    db_path=db_path,
+                )
+                return FileImportResult(
+                    file_name=resolved_name,
+                    dataset_type=val.dataset_type,
+                    success=False,
+                    errors=[err_msg],
+                    warnings=val.warnings,
+                    notices=val.notices,
+                )
+
     upsert_fn = UPSERT_DISPATCH[val.dataset_type]
     stats = upsert_fn(val.normalized_df, db_path=db_path)
     status = "warning" if val.warnings else "success"
@@ -343,4 +456,13 @@ def ingest_files(
         results.append(ingest_single_csv(source, file_name=file_name, db_path=db_path))
 
     cross_checks = run_post_import_checks(db_path=db_path)
+    if cross_checks.warnings:
+        log_import(
+            dataset_type=DATASET_CROSS_CHECK,
+            file_name="テーブル横断検証",
+            rows_processed=0,
+            status="warning",
+            warnings=cross_checks.warnings,
+            db_path=db_path,
+        )
     return BatchImportReport(file_results=results, cross_checks=cross_checks)

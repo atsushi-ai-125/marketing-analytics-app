@@ -16,13 +16,17 @@ from src.analytics.constants import (
     BADGE_ACTUAL,
     BADGE_AD_ACTUAL,
     BADGE_REFERENCE_CURVE,
+    BADGE_REFERENCE_LINEAR,
+    LABEL_MISSING,
     PACE_DELAY_THRESHOLD,
     PACE_WARNING_THRESHOLD,
     STATUS_DELAYED,
+    STATUS_INDETERMINATE,
+    STATUS_NO_DATA,
     STATUS_ON_TRACK,
     STATUS_WARNING,
 )
-from src.analytics.progress import compute_term_progress_table
+from src.analytics.progress import ReferenceCurveModel, compute_term_progress_table
 from src.ui.components import (
     fmt_float,
     fmt_int,
@@ -38,17 +42,49 @@ from src.ui.components import (
 )
 
 
+def _fmt_apps_cell(val: object, no_data: bool, missing_days: int) -> str:
+    if no_data or val is None or pd.isna(val):
+        return "未取得（—）"
+    base = fmt_int(val)
+    if missing_days > 0:
+        return f"{base} (欠損{missing_days}日)"
+    return base
+
+
+def _fmt_ad_cost_cell(val: object, is_missing: bool, missing_days: int) -> str:
+    if is_missing or val is None or pd.isna(val):
+        return LABEL_MISSING
+    base = fmt_jpy(val)
+    if missing_days > 0:
+        return f"{base} (欠損{missing_days}日)"
+    return base
+
+
+def _fmt_budget_util_cell(val: object, is_missing: bool, missing_days: int) -> str:
+    if is_missing:
+        return LABEL_MISSING
+    base = fmt_pct(val, 1)
+    if base != "—" and missing_days > 0:
+        return f"{base} (欠損{missing_days}日)"
+    return base
+
+
 def _build_display_table(df: pd.DataFrame, is_active: bool) -> pd.DataFrame:
     """画面表示用に整形した進捗テーブルを返す（見出しに出所バッジがあるため列名は簡潔化）。"""
     rows = []
     for r in df.itertuples(index=False):
+        apps_no_data = bool(getattr(r, "apps_no_data", False))
+        apps_missing = int(getattr(r, "apps_missing_days", 0) or 0)
+        ad_is_missing = bool(getattr(r, "ad_cost_is_missing", False))
+        ad_missing = int(getattr(r, "ad_missing_days", 0) or 0)
+
         row: dict[str, object] = {
             "判定": fmt_status_badge(str(r.status)),
             "講座・募集回": f"{r.course_name} ({r.term_id})",
             "目標": fmt_int(r.target_applications),
-            "実申込": fmt_int(r.actual_applications),
-            "目標差": fmt_signed_int(r.gap_applications),
-            "達成率": fmt_pct(r.achievement_rate, 1),
+            "実申込": _fmt_apps_cell(r.actual_applications, apps_no_data, apps_missing),
+            "目標差": "—" if apps_no_data else fmt_signed_int(r.gap_applications),
+            "達成率": "未取得（—）" if apps_no_data else fmt_pct(r.achievement_rate, 1),
         }
         if is_active:
             row["経過 (残日数)"] = f"{fmt_pct(r.elapsed_ratio, 1)} (残{int(r.remaining_days)}日)"
@@ -59,24 +95,48 @@ def _build_display_table(df: pd.DataFrame, is_active: bool) -> pd.DataFrame:
             row["直近7日/日"] = fmt_float(r.recent_7d_avg, 1, " 件")
         else:
             row["募集期間"] = f"{r.recruitment_start} 〜 {r.recruitment_end}"
-            row["広告費実績"] = fmt_jpy(r.actual_ad_cost_jpy)
-        row["予算消化"] = fmt_pct(r.budget_utilization, 1)
+            row["広告費実績"] = _fmt_ad_cost_cell(r.actual_ad_cost_jpy, ad_is_missing, ad_missing)
+        row["予算消化"] = _fmt_budget_util_cell(r.budget_utilization, ad_is_missing, ad_missing)
         rows.append(row)
     return pd.DataFrame(rows)
 
 
-def _render_active_comparison_chart(active_df: pd.DataFrame) -> None:
-    """募集中講座の「現在達成率（実測）」vs「参考基準達成率（過去U字カーブ）」比較グラフ。"""
+def _render_active_comparison_chart(
+    active_df: pd.DataFrame,
+    curve_model: ReferenceCurveModel,
+) -> None:
+    """募集中講座の「現在達成率（実測）」vs「参考基準達成率」比較グラフ。"""
     labels = [f"{r.course_name} ({r.term_id})" for r in active_df.itertuples(index=False)]
-    actual_pct = [float(r.achievement_rate) * 100.0 for r in active_df.itertuples(index=False)]
+    actual_pct: list[float | None] = [
+        float(r.achievement_rate) * 100.0 if pd.notna(r.achievement_rate) else None
+        for r in active_df.itertuples(index=False)
+    ]
     expected_pct = [
         float(r.expected_achievement_rate) * 100.0 for r in active_df.itertuples(index=False)
     ]
     colors = [
-        "#dc2626" if r.status == STATUS_DELAYED else ("#d97706" if r.status == STATUS_WARNING else "#16a34a")
+        "#dc2626"
+        if r.status == STATUS_DELAYED
+        else (
+            "#d97706"
+            if r.status == STATUS_WARNING
+            else ("#16a34a" if r.status == STATUS_ON_TRACK else "#64748b")
+        )
         for r in active_df.itertuples(index=False)
     ]
 
+    ref_legend = (
+        "参考基準達成率【線形ペース（暫定）】"
+        if curve_model.uses_linear_fallback
+        else "参考基準達成率【過去実績U字カーブ】"
+    )
+    chart_title = (
+        "募集中講座：現在達成率（実測）と参考基準達成率（線形ペース・暫定）の比較"
+        if curve_model.uses_linear_fallback
+        else "募集中講座：現在達成率（実測）と参考基準達成率（過去実績U字カーブ）の比較"
+    )
+
+    valid_vals = [v for v in actual_pct if v is not None] + expected_pct
     fig = go.Figure()
     fig.add_trace(
         go.Bar(
@@ -84,13 +144,13 @@ def _render_active_comparison_chart(active_df: pd.DataFrame) -> None:
             x=labels,
             y=actual_pct,
             marker_color=colors,
-            text=[f"{v:.1f}%" for v in actual_pct],
+            text=[f"{v:.1f}%" if v is not None else "未取得" for v in actual_pct],
             textposition="outside",
         )
     )
     fig.add_trace(
         go.Bar(
-            name="参考基準達成率【過去実績U字カーブ】",
+            name=ref_legend,
             x=labels,
             y=expected_pct,
             marker_color="#94a3b8",
@@ -100,9 +160,9 @@ def _render_active_comparison_chart(active_df: pd.DataFrame) -> None:
     )
     fig.update_layout(
         barmode="group",
-        title="募集中講座：現在達成率（実測）と参考基準達成率（過去実績U字カーブ）の比較",
+        title=chart_title,
         yaxis_title="達成率 (%)",
-        yaxis_range=[0, max(max(actual_pct + expected_pct, default=100.0) * 1.25, 100.0)],
+        yaxis_range=[0, max(max(valid_vals, default=100.0) * 1.25, 100.0)],
         legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
         height=340,
         margin=dict(t=60, b=30, l=40, r=20),
@@ -127,6 +187,7 @@ def render_page_progress(
     master_df: pd.DataFrame = data["master"]  # type: ignore[assignment]
     apps_df: pd.DataFrame = data["apps"]  # type: ignore[assignment]
     ads_df: pd.DataFrame = data["ads"]  # type: ignore[assignment]
+    ga4_df: pd.DataFrame = data["ga4"]  # type: ignore[assignment]
     ref_date = str(summary["reference_date"])
 
     progress_df, curve_model = compute_term_progress_table(
@@ -134,13 +195,20 @@ def render_page_progress(
         apps_df=apps_df,
         ads_df=ads_df,
         reference_date=ref_date,
+        ga4_df=ga4_df,
     )
 
-    # 外的要因リスクに関する簡潔な常設注記（詳細は下部パネルに集約し 3 秒認知を優先）
-    st.info(
-        f"**基準日: {ref_date}** ｜ 進捗判定は過去実績カーブによる **【参考基準】** です。"
-        "広告投下や告知等の外的要因で推移が変わるため、予算消化率やチャネル別推移とあわせて総合判断してください。"
-    )
+    # 外的要因リスクに関する簡潔な常設注記（線形フォールバック時は暫定適用を明示）
+    if curve_model.uses_linear_fallback:
+        st.info(
+            f"**基準日: {ref_date}** ｜ 有効な完了済み募集回が 0 件のため、進捗判定は **線形ペース基準（暫定）** を適用しています。"
+            "広告投下や告知等の外的要因で推移が変わるため、予算消化率やチャネル別推移とあわせて総合判断してください。"
+        )
+    else:
+        st.info(
+            f"**基準日: {ref_date}** ｜ 進捗判定は過去実績カーブによる **【参考基準】** です。"
+            "広告投下や告知等の外的要因で推移が変わるため、予算消化率やチャネル別推移とあわせて総合判断してください。"
+        )
 
     active_df = progress_df[progress_df["term_state"] == "募集中"].copy()
     finished_df = progress_df[progress_df["term_state"] != "募集中"].copy()
@@ -151,18 +219,35 @@ def render_page_progress(
         delayed_cnt = int((active_df["status"] == STATUS_DELAYED).sum()) if not active_df.empty else 0
         warning_cnt = int((active_df["status"] == STATUS_WARNING).sum()) if not active_df.empty else 0
         ontrack_cnt = int((active_df["status"] == STATUS_ON_TRACK).sum()) if not active_df.empty else 0
+        unjudged_cnt = (
+            int(active_df["status"].isin([STATUS_INDETERMINATE, STATUS_NO_DATA]).sum())
+            if not active_df.empty
+            else 0
+        )
 
         c1.metric("募集中講座数", f"{len(active_df)} 講座")
         c2.metric("🔴 遅れ（要優先確認）", f"{delayed_cnt} 講座")
         c3.metric("🟡 要注意", f"{warning_cnt} 講座")
         c4.metric("🟢 順調", f"{ontrack_cnt} 講座")
+        if unjudged_cnt > 0:
+            st.caption(
+                f"※ 上記のほかに、申込データ未取得／欠損・参考基準 0 により **判定不可／データ未取得** となっている募集中講座が **{unjudged_cnt} 講座** あります。"
+            )
 
     # 募集中講座セクション（カードでひと塊として分離）
+    ref_badge = (
+        BADGE_REFERENCE_LINEAR if curve_model.uses_linear_fallback else BADGE_REFERENCE_CURVE
+    )
+    sec_note = (
+        "実申込は申込システム確定実数、参考基準は有効な完了済み募集回が 0 件のため線形ペース（経過割合＝期待達成率）を暫定適用しています。"
+        if curve_model.uses_linear_fallback
+        else f"実申込は申込システム確定実数、参考基準は完了済み {curve_model.sample_count} 募集回の中央累積カーブです。"
+    )
     with st.container(border=True, key="card_progress_active"):
         render_section_header(
             title=f"募集中講座の進捗状況（遅れ優先表示｜基準日 {ref_date}）",
-            badges=[BADGE_ACTUAL, BADGE_REFERENCE_CURVE, BADGE_AD_ACTUAL],
-            note="実申込は申込システム確定実数、参考基準は完了済み募集回の中央累積カーブです。",
+            badges=[BADGE_ACTUAL, ref_badge, BADGE_AD_ACTUAL],
+            note=sec_note,
             box_variant="actual",
         )
 
@@ -172,13 +257,34 @@ def render_page_progress(
             # 遅れ講座のハイライト警告（2 行構造で 3 秒認知を優先）
             delayed_rows = active_df[active_df["status"] == STATUS_DELAYED]
             for r in delayed_rows.itertuples(index=False):
+                budget_txt = _fmt_budget_util_cell(
+                    r.budget_utilization,
+                    bool(getattr(r, "ad_cost_is_missing", False)),
+                    int(getattr(r, "ad_missing_days", 0) or 0),
+                )
                 st.error(
                     f"🔴 **進捗遅れ：{r.course_name} ({r.term_id})** — "
                     f"達成率 **{fmt_pct(r.achievement_rate, 1)}**（参考基準 {fmt_pct(r.expected_achievement_rate, 1)} / "
                     f"差 **{fmt_signed_pct_pt(r.expected_gap_pt, 1)}** / 残 {int(r.remaining_days)} 日）  \n"
                     f"必要ペース **{fmt_float(r.required_daily_pace, 1, ' 件/日')}**（直近7日平均 {fmt_float(r.recent_7d_avg, 1, ' 件/日')}）"
-                    f" ｜ 経過割合 {fmt_pct(r.elapsed_ratio, 1)} に対し 予算消化率 **{fmt_pct(r.budget_utilization, 1)}**"
+                    f" ｜ 経過割合 {fmt_pct(r.elapsed_ratio, 1)} に対し 予算消化率 **{budget_txt}**"
                 )
+
+            # 申込データ未取得・欠損の募集中講座があれば注意喚起
+            missing_app_active = active_df[
+                active_df["status"].isin([STATUS_NO_DATA, STATUS_INDETERMINATE])
+            ]
+            for r in missing_app_active.itertuples(index=False):
+                if bool(getattr(r, "apps_no_data", False)):
+                    st.warning(
+                        f"⚠️ **申込実績データ未取得：{r.course_name} ({r.term_id})** — "
+                        "申込 CSV が未登録のため進捗判定を行っていません（0 件とみなして「遅れ」判定はしません）。"
+                    )
+                elif int(getattr(r, "apps_missing_days", 0) or 0) > 0:
+                    st.warning(
+                        f"⚠️ **申込実績データ欠損：{r.course_name} ({r.term_id})** — "
+                        f"対象期間内に未取得日が {int(r.apps_missing_days)} 日あるため判定不可としています。"
+                    )
 
             st.dataframe(
                 _build_display_table(active_df, is_active=True),
@@ -210,7 +316,7 @@ def render_page_progress(
                     on_open_dashboard(all_term_ids[chosen_idx])
                     st.rerun()
 
-            _render_active_comparison_chart(active_df)
+            _render_active_comparison_chart(active_df, curve_model)
 
     # 募集終了・募集前講座一覧（デフォルト折りたたみで画面下部をすっきりさせる）
     with st.expander(f"募集終了済み・募集前の講座一覧（{len(finished_df)} 件）", expanded=False):
@@ -225,13 +331,17 @@ def render_page_progress(
 
     # 判定基準・計算式・根拠の明示パネル（M-3 必須要件）
     with st.expander("📘 進捗ペース判定の計算式・しきい値・根拠を見る", expanded=False):
+        excluded_md = ""
+        if curve_model.excluded_terms:
+            excluded_items = "、".join(f"`{tid}`（{reason}）" for tid, reason in curve_model.excluded_terms)
+            excluded_md = f"\n              - 標本から除外された完了回: {excluded_items}"
         st.markdown(
             f"""
             - **使用基準**: {curve_model.description}
-              - 対象となった完了済み募集回: `{", ".join(curve_model.completed_term_ids) if curve_model.completed_term_ids else "なし（線形フォールバック）"}`
+              - 対象となった完了済み募集回: `{", ".join(curve_model.completed_term_ids) if curve_model.completed_term_ids else "なし（線形フォールバック）"}`{excluded_md}
             - **計算式**:
               - 経過割合 $p = \\text{{経過日数}} \\div \\text{{総募集日数}}$（開始日・終了日とも当日含む）
-              - 参考基準達成率 $S(p)$：完了済み募集回それぞれについて、経過割合 $p$ 時点の累積申込シェアを線形補間した値の**中央値**
+              - 参考基準達成率 $S(p)$：{"有効な完了済み募集回が 0 件のため、暫定的に線形基準 $S(p) = p$ を適用" if curve_model.uses_linear_fallback else "全募集日の申込実績が揃った完了済み募集回について、経過割合 $p$ 時点の累積申込シェアを線形補間した値の**中央値**"}
               - 進捗ペース指数 $R = \\text{{現在達成率}} \\div S(p)$
               - 残期間必要日次ペース $= \\max(\\text{{目標申込数}} - \\text{{現在実申込数}}, 0) \\div \\text{{残日数}}$
             - **しきい値**:
@@ -245,26 +355,39 @@ def render_page_progress(
         )
         curve_df = curve_model.to_summary_dataframe(steps=10)
         fig_curve = go.Figure()
-        fig_curve.add_trace(
-            go.Scatter(
-                x=curve_df["elapsed_ratio"] * 100,
-                y=curve_df["median_share"] * 100,
-                mode="lines+markers",
-                name="過去実績中央カーブ S(p)【参考基準】",
-                line=dict(color="#1d4ed8", width=3),
+        if curve_model.uses_linear_fallback:
+            fig_curve.add_trace(
+                go.Scatter(
+                    x=curve_df["elapsed_ratio"] * 100,
+                    y=curve_df["linear_share"] * 100,
+                    mode="lines+markers",
+                    name="暫定基準：線形ペースライン S(p)=p",
+                    line=dict(color="#1d4ed8", width=3, dash="dash"),
+                )
             )
-        )
-        fig_curve.add_trace(
-            go.Scatter(
-                x=curve_df["elapsed_ratio"] * 100,
-                y=curve_df["linear_share"] * 100,
-                mode="lines",
-                name="単純線形ライン（比較用）",
-                line=dict(color="#94a3b8", dash="dash"),
+            curve_title = "暫定基準：線形ペースライン S(p) = p（有効な完了回が蓄積されると過去実績カーブへ自動切替）"
+        else:
+            fig_curve.add_trace(
+                go.Scatter(
+                    x=curve_df["elapsed_ratio"] * 100,
+                    y=curve_df["median_share"] * 100,
+                    mode="lines+markers",
+                    name="過去実績中央カーブ S(p)【参考基準】",
+                    line=dict(color="#1d4ed8", width=3),
+                )
             )
-        )
+            fig_curve.add_trace(
+                go.Scatter(
+                    x=curve_df["elapsed_ratio"] * 100,
+                    y=curve_df["linear_share"] * 100,
+                    mode="lines",
+                    name="単純線形ライン（比較用）",
+                    line=dict(color="#94a3b8", dash="dash"),
+                )
+            )
+            curve_title = "参考基準カーブ S(p) と単純線形ラインの比較"
         fig_curve.update_layout(
-            title="参考基準カーブ S(p) と単純線形ラインの比較",
+            title=curve_title,
             xaxis_title="募集期間の経過割合 (%)",
             yaxis_title="累積申込シェア (%)",
             height=300,

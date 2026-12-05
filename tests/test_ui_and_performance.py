@@ -46,6 +46,214 @@ def test_ui_empty_db_renders_onboarding_and_navigates_to_import(tmp_path: Path):
     assert any("データ取り込み" in t.value for t in at.title)
 
 
+def test_ui_all_three_pages_with_synthetic_data_always_runs(tmp_path: Path):
+    """Git 管理外 ZIP が無いクリーン環境でも、3 画面の遷移・欠損日描画・線形フォールバック・空期間を常時検証する（#12, #15, #21）。"""
+    # 1. 完了回が 0 件の DB で画面 1 が「線形ペース基準（暫定）」を表示すること（#12）
+    db_lin = tmp_path / "ui_linear.db"
+    upsert_course_master(
+        pd.DataFrame(
+            [
+                {
+                    "term_id": "LIN-2026A",
+                    "course_id": "C010",
+                    "course_name": "新規線形講座",
+                    "landing_page": "/lin/",
+                    "term_name": "2026A",
+                    "recruitment_start": "2026-10-01",
+                    "recruitment_end": "2026-10-10",
+                    "course_start": "2026-10-20",
+                    "target_applications": 100,
+                    "ad_budget_jpy": 100000,
+                }
+            ]
+        ),
+        db_path=db_lin,
+    )
+    upsert_applications_daily(
+        pd.DataFrame(
+            [
+                {"date": f"2026-10-0{d}", "course_id": "C010", "term_id": "LIN-2026A", "applications": 8}
+                for d in range(1, 6)
+            ]
+        ),
+        db_path=db_lin,
+    )
+    at_lin = AppTest.from_file(APP_FILE, default_timeout=20)
+    at_lin.session_state["db_path"] = str(db_lin)
+    at_lin.run()
+    assert not at_lin.exception
+    assert any("線形ペース基準（暫定）" in i.value for i in at_lin.info)
+
+    # 2. 完了回 + 募集中回（同一 LP 共有・広告欠損日あり）+ 遅れ回で全 3 画面を通し検証
+    db = tmp_path / "ui_synth.db"
+    upsert_course_master(
+        pd.DataFrame(
+            [
+                {
+                    "term_id": "A-2026S",
+                    "course_id": "C001",
+                    "course_name": "講座A",
+                    "landing_page": "/course-a/",
+                    "term_name": "2026 Spring",
+                    "recruitment_start": "2026-03-01",
+                    "recruitment_end": "2026-03-04",
+                    "course_start": "2026-03-20",
+                    "target_applications": 100,
+                    "ad_budget_jpy": 200000,
+                },
+                {
+                    "term_id": "A-2026A",
+                    "course_id": "C001",
+                    "course_name": "講座A",
+                    "landing_page": "/course-a/",
+                    "term_name": "2026 Autumn",
+                    "recruitment_start": "2026-08-24",
+                    "recruitment_end": "2026-08-30",
+                    "course_start": "2026-09-10",
+                    "target_applications": 100,
+                    "ad_budget_jpy": 200000,
+                },
+                {
+                    "term_id": "D-2026A",
+                    "course_id": "C004",
+                    "course_name": "講座D",
+                    "landing_page": "/course-d/",
+                    "term_name": "2026 Autumn",
+                    "recruitment_start": "2026-08-24",
+                    "recruitment_end": "2026-08-30",
+                    "course_start": "2026-09-10",
+                    "target_applications": 100,
+                    "ad_budget_jpy": 200000,
+                },
+            ]
+        ),
+        db_path=db,
+    )
+    upsert_applications_daily(
+        pd.DataFrame(
+            [
+                {"date": "2026-03-01", "course_id": "C001", "term_id": "A-2026S", "applications": 30},
+                {"date": "2026-03-02", "course_id": "C001", "term_id": "A-2026S", "applications": 20},
+                {"date": "2026-03-03", "course_id": "C001", "term_id": "A-2026S", "applications": 20},
+                {"date": "2026-03-04", "course_id": "C001", "term_id": "A-2026S", "applications": 30},
+                {"date": "2026-08-24", "course_id": "C001", "term_id": "A-2026A", "applications": 20},
+                {"date": "2026-08-25", "course_id": "C001", "term_id": "A-2026A", "applications": 20},
+                {"date": "2026-08-26", "course_id": "C001", "term_id": "A-2026A", "applications": 20},
+                {"date": "2026-08-24", "course_id": "C004", "term_id": "D-2026A", "applications": 3},
+                {"date": "2026-08-25", "course_id": "C004", "term_id": "D-2026A", "applications": 3},
+                {"date": "2026-08-26", "course_id": "C004", "term_id": "D-2026A", "applications": 3},
+            ]
+        ),
+        db_path=db,
+    )
+    upsert_ga4_daily(
+        pd.DataFrame(
+            [
+                {"date": "2026-03-02", "landing_page": "/course-a/", "channel_group": "Organic Search", "sessions": 500, "total_users": 400, "new_users": 300, "engaged_sessions": 250, "form_start": 50, "application_submit": 20},
+                {"date": "2026-08-23", "landing_page": "/course-a/", "channel_group": "Organic Search", "sessions": 80, "total_users": 70, "new_users": 60, "engaged_sessions": 40, "form_start": 0, "application_submit": 0},
+                {"date": "2026-08-24", "landing_page": "/course-a/", "channel_group": "Paid Search", "sessions": 120, "total_users": 100, "new_users": 80, "engaged_sessions": 70, "form_start": 30, "application_submit": 10},
+                {"date": "2026-08-25", "landing_page": "/course-a/", "channel_group": "Paid Search", "sessions": 130, "total_users": 110, "new_users": 90, "engaged_sessions": 75, "form_start": 32, "application_submit": 12},
+                {"date": "2026-08-26", "landing_page": "/course-a/", "channel_group": "Paid Search", "sessions": 140, "total_users": 120, "new_users": 95, "engaged_sessions": 80, "form_start": 35, "application_submit": 11},
+                {"date": "2026-08-24", "landing_page": "/course-d/", "channel_group": "Organic Search", "sessions": 100, "total_users": 90, "new_users": 70, "engaged_sessions": 60, "form_start": 10, "application_submit": 2},
+            ]
+        ),
+        db_path=db,
+    )
+    # A-2026A は 2026-08-25 が広告欠損日
+    upsert_ads_daily(
+        pd.DataFrame(
+            [
+                {"date": "2026-08-24", "platform": "Google広告", "campaign_name": "A-2026A_検索", "course_id": "C001", "term_id": "A-2026A", "impressions": 2000, "clicks": 100, "cost_jpy": 15000, "platform_conversions": 12},
+                {"date": "2026-08-26", "platform": "Google広告", "campaign_name": "A-2026A_検索", "course_id": "C001", "term_id": "A-2026A", "impressions": 2100, "clicks": 110, "cost_jpy": 16000, "platform_conversions": 11},
+            ]
+        ),
+        db_path=db,
+    )
+
+    at = AppTest.from_file(APP_FILE, default_timeout=20)
+    at.session_state["db_path"] = str(db)
+    at.run()
+
+    # 画面 1: 遅れ講座 D-2026A が強調され、ドリルダウンできること
+    assert not at.exception
+    assert any("目標進捗" in t.value for t in at.title)
+    assert any("D-2026A" in e.value for e in at.error)
+
+    at.button[0].click().run()
+    assert not at.exception
+    assert any("チャネル別" in t.value for t in at.title)
+    assert at.session_state["selected_term_id"] == "D-2026A"
+
+    # A-2026A へ切替 -> 2026-08-25 広告欠損日警告＋欠損帯グラフ描画が例外なく通ること
+    at.selectbox(key="dashboard_term_select").select("A-2026A").run()
+    assert not at.exception
+    assert any("2026-08-25" in w.value for w in at.warning)
+
+    # 7日移動平均・チャネル絞込・期間外チェックの操作でも例外が起きないこと
+    at.checkbox(key="dashboard_smooth_cvr_7d").check().run()
+    assert not at.exception
+    at.checkbox(key="include_out_A-2026A").check().run()
+    assert not at.exception
+
+    # 単日選択（欠損日 2026-08-25 のみ）でもクラッシュせず欠損案内が出ること
+    at.date_input(key="date_range_A-2026A_True").set_value((date(2026, 8, 25),)).run()
+    assert not at.exception
+    assert any("2026-08-25" in w.value for w in at.warning)
+
+    # 画面 3（データ取り込み）へ遷移して現在データの横断警告が表示されること
+    nav_radio = at.sidebar.radio(key="sidebar_nav_radio")
+    nav_radio.set_value(nav_radio.options[2]).run()
+    assert not at.exception
+    assert any("データ取り込み" in t.value for t in at.title)
+
+
+def test_dashboard_empty_date_range_does_not_crash(tmp_path: Path, monkeypatch):
+    """集計期間を空タプル・None にしたときにクラッシュせず期間選択の案内を返すこと（#15）。"""
+    import streamlit as st
+    from src.ui.page_dashboard import _parse_date_range_selection, render_page_dashboard
+
+    assert _parse_date_range_selection(()) == (None, None)
+    assert _parse_date_range_selection(None) == (None, None)
+    assert _parse_date_range_selection((date(2026, 8, 25),)) == ("2026-08-25", "2026-08-25")
+    assert _parse_date_range_selection((date(2026, 8, 26), date(2026, 8, 24))) == (
+        "2026-08-24",
+        "2026-08-26",
+    )
+
+    # 画面描画関数でも st.date_input が空タプル () を返した際に例外なく案内文を出すこと
+    db = tmp_path / "empty_date_ui.db"
+    upsert_course_master(
+        pd.DataFrame(
+            [
+                {
+                    "term_id": "A-2026A",
+                    "course_id": "C001",
+                    "course_name": "講座A",
+                    "landing_page": "/course-a/",
+                    "term_name": "2026A",
+                    "recruitment_start": "2026-08-24",
+                    "recruitment_end": "2026-08-30",
+                    "course_start": "2026-09-10",
+                    "target_applications": 100,
+                    "ad_budget_jpy": 100000,
+                }
+            ]
+        ),
+        db_path=db,
+    )
+    upsert_applications_daily(
+        pd.DataFrame([{"date": "2026-08-24", "course_id": "C001", "term_id": "A-2026A", "applications": 10}]),
+        db_path=db,
+    )
+
+    info_messages: list[str] = []
+    monkeypatch.setattr(st, "date_input", lambda *a, **kw: ())
+    monkeypatch.setattr(st, "info", lambda msg, *a, **kw: info_messages.append(str(msg)))
+    st.session_state["db_path"] = str(db)
+    render_page_dashboard(on_go_import=lambda: None)
+    assert any("集計期間が未選択" in m for m in info_messages)
+
+
 def test_ui_all_three_pages_with_real_dummy_data(tmp_path: Path):
     """配布ダミーデータ取込後、画面 1→画面 2（ドリルダウン・欠損日警告・CVR切替）→画面 3 がエラー 0 で動作すること。"""
     zip_candidates = list(Path("private/data").glob("*.zip"))

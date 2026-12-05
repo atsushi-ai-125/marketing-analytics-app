@@ -10,12 +10,14 @@ DATASET_COURSE_MASTER = "course_master"
 DATASET_GA4_DAILY = "ga4_daily"
 DATASET_ADS_DAILY = "ads_daily"
 DATASET_APPLICATIONS_DAILY = "applications_daily"
+DATASET_CROSS_CHECK = "cross_check"
 
 DATASET_LABELS: dict[str, str] = {
     DATASET_GA4_DAILY: "① 流入・キーイベント GA4",
     DATASET_ADS_DAILY: "② 広告実績",
     DATASET_APPLICATIONS_DAILY: "③ 申込実績",
     DATASET_COURSE_MASTER: "④ 講座目標マスタ",
+    DATASET_CROSS_CHECK: "横断検証（整合性・欠損）",
 }
 
 # 画面表示用の並び順（①→②→③→④）
@@ -67,6 +69,8 @@ PACE_WARNING_THRESHOLD: float = 0.95
 STATUS_DELAYED = "遅れ"
 STATUS_WARNING = "要注意"
 STATUS_ON_TRACK = "順調"
+STATUS_INDETERMINATE = "判定不可"
+STATUS_NO_DATA = "データ未取得"
 STATUS_NOT_STARTED = "募集前"
 STATUS_ACHIEVED = "終了（達成）"
 STATUS_MISSED = "終了（未達）"
@@ -75,9 +79,11 @@ STATUS_PRIORITY: dict[str, int] = {
     STATUS_DELAYED: 0,
     STATUS_WARNING: 1,
     STATUS_ON_TRACK: 2,
-    STATUS_NOT_STARTED: 3,
-    STATUS_MISSED: 4,
-    STATUS_ACHIEVED: 5,
+    STATUS_INDETERMINATE: 3,
+    STATUS_NO_DATA: 4,
+    STATUS_NOT_STARTED: 5,
+    STATUS_MISSED: 6,
+    STATUS_ACHIEVED: 7,
 }
 
 # 数値区分バッジ（実測値・GA4計測値・媒体計測値・参考基準の混同を防止）
@@ -88,6 +94,7 @@ BADGE_AD_ACTUAL = "【広告実測】"
 BADGE_CPA_GA4 = "【実測広告費÷GA4計測】"
 BADGE_CPA_PLATFORM = "【実測広告費÷媒体計測】"
 BADGE_REFERENCE_CURVE = "【参考基準：過去実績カーブ】"
+BADGE_REFERENCE_LINEAR = "【参考基準：線形ペース（暫定）】"
 BADGE_MEASUREMENT_RATE = "【参考：GA4計測率】"
 
 # 欠損・算出不可・対象外の共通表記
