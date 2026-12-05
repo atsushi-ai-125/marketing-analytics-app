@@ -26,7 +26,7 @@ from src.analytics.constants import (
     STATUS_ON_TRACK,
     STATUS_WARNING,
 )
-from src.analytics.progress import ReferenceCurveModel, compute_term_progress_table
+from src.analytics.progress import ReferenceCurveModel
 from src.ui.components import (
     fmt_float,
     fmt_int,
@@ -36,7 +36,8 @@ from src.ui.components import (
     fmt_signed_pct_pt,
     fmt_status_badge,
     get_active_db_path,
-    load_all_tables_cached,
+    load_progress_analysis_cached,
+    load_sidebar_context_cached,
     render_empty_db_guide,
     render_section_header,
 )
@@ -178,25 +179,14 @@ def render_page_progress(
     st.title("📊 目標進捗・ギャップ一覧")
 
     db_path = get_active_db_path()
-    data = load_all_tables_cached(str(db_path))
-    summary: dict[str, object] = data["summary"]  # type: ignore[assignment]
+    ctx = load_sidebar_context_cached(str(db_path))
+    summary: dict[str, object] = ctx["summary"]  # type: ignore[assignment]
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
         return
 
-    master_df: pd.DataFrame = data["master"]  # type: ignore[assignment]
-    apps_df: pd.DataFrame = data["apps"]  # type: ignore[assignment]
-    ads_df: pd.DataFrame = data["ads"]  # type: ignore[assignment]
-    ga4_df: pd.DataFrame = data["ga4"]  # type: ignore[assignment]
     ref_date = str(summary["reference_date"])
-
-    progress_df, curve_model = compute_term_progress_table(
-        master_df=master_df,
-        apps_df=apps_df,
-        ads_df=ads_df,
-        reference_date=ref_date,
-        ga4_df=ga4_df,
-    )
+    progress_df, curve_model = load_progress_analysis_cached(str(db_path), ref_date)
 
     # 外的要因リスクに関する簡潔な常設注記（線形フォールバック時は暫定適用を明示）
     if curve_model.uses_linear_fallback:
@@ -318,22 +308,41 @@ def render_page_progress(
 
             _render_active_comparison_chart(active_df, curve_model)
 
-    # 募集終了・募集前講座一覧（デフォルト折りたたみで画面下部をすっきりさせる）
+    # 募集終了・募集前講座一覧（遅延描画＋部分再描画で初回表示の転送量を削減）
+    _render_finished_terms_expander(finished_df)
+
+    # 判定基準・計算式・根拠の明示パネル（M-3 必須要件・参考カーブ図は遅延描画）
+    _render_formula_reference_expander(curve_model)
+
+
+@st.fragment
+def _render_finished_terms_expander(finished_df: pd.DataFrame) -> None:
+    """募集終了済み・募集前講座一覧を遅延描画するフラグメント。"""
     with st.expander(f"募集終了済み・募集前の講座一覧（{len(finished_df)} 件）", expanded=False):
         if finished_df.empty:
             st.write("該当する講座はありません。")
         else:
-            st.dataframe(
-                _build_display_table(finished_df, is_active=False),
-                width="stretch",
-                hide_index=True,
-            )
+            if st.checkbox(
+                f"終了・募集前講座の一覧テーブル（{len(finished_df)} 件）を表示する",
+                value=False,
+                key="progress_show_finished_table",
+            ):
+                st.dataframe(
+                    _build_display_table(finished_df, is_active=False),
+                    width="stretch",
+                    hide_index=True,
+                )
 
-    # 判定基準・計算式・根拠の明示パネル（M-3 必須要件）
+
+@st.fragment
+def _render_formula_reference_expander(curve_model: ReferenceCurveModel) -> None:
+    """判定基準・計算式・根拠パネル（重いグラフのみトグルで遅延描画）。"""
     with st.expander("📘 進捗ペース判定の計算式・しきい値・根拠を見る", expanded=False):
         excluded_md = ""
         if curve_model.excluded_terms:
-            excluded_items = "、".join(f"`{tid}`（{reason}）" for tid, reason in curve_model.excluded_terms)
+            excluded_items = "、".join(
+                f"`{tid}`（{reason}）" for tid, reason in curve_model.excluded_terms
+            )
             excluded_md = f"\n              - 標本から除外された完了回: {excluded_items}"
         st.markdown(
             f"""
@@ -353,44 +362,49 @@ def render_page_progress(
               - 一方で、広告出稿タイミング・告知施策・季節や市況などの外的要因で過去と異なる推移になりうるため、必ず他の指標やチャネル別推移とあわせて確認する運用とします。
             """
         )
-        curve_df = curve_model.to_summary_dataframe(steps=10)
-        fig_curve = go.Figure()
-        if curve_model.uses_linear_fallback:
-            fig_curve.add_trace(
-                go.Scatter(
-                    x=curve_df["elapsed_ratio"] * 100,
-                    y=curve_df["linear_share"] * 100,
-                    mode="lines+markers",
-                    name="暫定基準：線形ペースライン S(p)=p",
-                    line=dict(color="#1d4ed8", width=3, dash="dash"),
+        if st.checkbox(
+            "参考基準カーブ S(p) の比較グラフを表示する",
+            value=False,
+            key="progress_show_curve_chart",
+        ):
+            curve_df = curve_model.to_summary_dataframe(steps=10)
+            fig_curve = go.Figure()
+            if curve_model.uses_linear_fallback:
+                fig_curve.add_trace(
+                    go.Scatter(
+                        x=curve_df["elapsed_ratio"] * 100,
+                        y=curve_df["linear_share"] * 100,
+                        mode="lines+markers",
+                        name="暫定基準：線形ペースライン S(p)=p",
+                        line=dict(color="#1d4ed8", width=3, dash="dash"),
+                    )
                 )
-            )
-            curve_title = "暫定基準：線形ペースライン S(p) = p（有効な完了回が蓄積されると過去実績カーブへ自動切替）"
-        else:
-            fig_curve.add_trace(
-                go.Scatter(
-                    x=curve_df["elapsed_ratio"] * 100,
-                    y=curve_df["median_share"] * 100,
-                    mode="lines+markers",
-                    name="過去実績中央カーブ S(p)【参考基準】",
-                    line=dict(color="#1d4ed8", width=3),
+                curve_title = "暫定基準：線形ペースライン S(p) = p（有効な完了回が蓄積されると過去実績カーブへ自動切替）"
+            else:
+                fig_curve.add_trace(
+                    go.Scatter(
+                        x=curve_df["elapsed_ratio"] * 100,
+                        y=curve_df["median_share"] * 100,
+                        mode="lines+markers",
+                        name="過去実績中央カーブ S(p)【参考基準】",
+                        line=dict(color="#1d4ed8", width=3),
+                    )
                 )
-            )
-            fig_curve.add_trace(
-                go.Scatter(
-                    x=curve_df["elapsed_ratio"] * 100,
-                    y=curve_df["linear_share"] * 100,
-                    mode="lines",
-                    name="単純線形ライン（比較用）",
-                    line=dict(color="#94a3b8", dash="dash"),
+                fig_curve.add_trace(
+                    go.Scatter(
+                        x=curve_df["elapsed_ratio"] * 100,
+                        y=curve_df["linear_share"] * 100,
+                        mode="lines",
+                        name="単純線形ライン（比較用）",
+                        line=dict(color="#94a3b8", dash="dash"),
+                    )
                 )
+                curve_title = "参考基準カーブ S(p) と単純線形ラインの比較"
+            fig_curve.update_layout(
+                title=curve_title,
+                xaxis_title="募集期間の経過割合 (%)",
+                yaxis_title="累積申込シェア (%)",
+                height=300,
+                margin=dict(t=45, b=30, l=40, r=20),
             )
-            curve_title = "参考基準カーブ S(p) と単純線形ラインの比較"
-        fig_curve.update_layout(
-            title=curve_title,
-            xaxis_title="募集期間の経過割合 (%)",
-            yaxis_title="累積申込シェア (%)",
-            height=300,
-            margin=dict(t=45, b=30, l=40, r=20),
-        )
-        st.plotly_chart(fig_curve, width="stretch")
+            st.plotly_chart(fig_curve, width="stretch")

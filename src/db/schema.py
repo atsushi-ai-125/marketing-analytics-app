@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import sqlite3
 from pathlib import Path
+from typing import Iterator
 
 DEFAULT_DB_PATH = Path("data/marketing_analytics.db")
 
@@ -80,14 +82,25 @@ CREATE TABLE IF NOT EXISTS import_logs (
 """
 
 
-def get_connection(db_path: Path | str = DEFAULT_DB_PATH) -> sqlite3.Connection:
-    """SQLite コネクションを取得する（親ディレクトリが無ければ作成）。"""
+@contextmanager
+def get_connection(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Connection]:
+    """SQLite コネクションをコンテキストマネージャとして取得し、終了時に必ず close する。"""
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA synchronous = NORMAL;")
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        yield conn
+        conn.commit()
+    except Exception:
+        try:
+            conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
 
 
 def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> Path:

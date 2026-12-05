@@ -1,7 +1,7 @@
 r"""マーケ数値管理App（フェーズ 1：必須要件 M-1〜M-7）エントリーポイント。
 
 起動コマンド:
-    .\.venv\Scripts\streamlit.exe run app.py
+    .\.venv\Scripts\python.exe -m streamlit run app.py
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from src.db.schema import init_db
 from src.ui.components import (
     get_active_db_path,
     inject_custom_css,
-    load_all_tables_cached,
+    load_sidebar_context_cached,
 )
 from src.ui.page_dashboard import render_page_dashboard
 from src.ui.page_import import render_page_import
@@ -48,7 +48,7 @@ def main() -> None:
     if "sidebar_nav_radio" not in st.session_state:
         st.session_state["sidebar_nav_radio"] = PAGE_PROGRESS
 
-    data = load_all_tables_cached(str(db_path))
+    data = load_sidebar_context_cached(str(db_path))
     summary: dict[str, object] = data["summary"]  # type: ignore[assignment]
     tables_info: dict[str, dict[str, object]] = summary["tables"]  # type: ignore[assignment]
 

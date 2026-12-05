@@ -119,3 +119,20 @@ PLATFORM_COLOR_MAP: dict[str, str] = {
     "Meta広告": "#db2777",
     "X広告": "#7c3aed",
 }
+
+# 画面 2 共通の集計粒度モード（M-2 可視化再設計・2026-12-05 合意）
+GRANULARITY_ROLLING_7D = "rolling_7d"
+GRANULARITY_WEEKLY = "weekly"
+GRANULARITY_DAILY = "daily"
+
+GRANULARITY_LABELS: dict[str, str] = {
+    GRANULARITY_ROLLING_7D: "7 日ローリング合算（推奨）",
+    GRANULARITY_WEEKLY: "週次集計",
+    GRANULARITY_DAILY: "日次（詳細）",
+}
+
+GRANULARITY_OPTIONS: tuple[str, ...] = (
+    GRANULARITY_ROLLING_7D,
+    GRANULARITY_WEEKLY,
+    GRANULARITY_DAILY,
+)

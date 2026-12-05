@@ -370,9 +370,7 @@ def test_out_of_period_excludes_other_term_on_same_lp():
 
 
 def test_completely_missing_ads_inner_platform_gap_ga4_missing_and_channel_filter():
-    """広告全体未登録(#5)・媒体中抜け(#6)・GA4欠損日の広告費保持(#7)・媒体CPA絞込(#14)・移動平均(#13)を検証。"""
-    from src.ui.page_dashboard import _apply_rolling_7d
-
+    """広告全体未登録(#5)・媒体中抜け(#6)・GA4欠損日の広告費保持(#7)・媒体CPA絞込(#14)・7日ローリング(#13)を検証。"""
     term_row, ga4, ads, apps = _build_synthetic_fixture()
 
     # #5: 広告 0 行でも GA4 に有料流入があれば欠損検知され、総広告費は None・CPA は欠損
@@ -493,17 +491,344 @@ def test_completely_missing_ads_inner_platform_gap_ga4_missing_and_channel_filte
     )
     assert res_empty_sel.platform_summary_df.empty
 
-    # #13: 暦日 7 日移動平均でも元値が NaN（欠損日）の日は NaN のまま残ること
+    # #13: 暦日 7 日ローリング合算でも元値が欠損の日は NaN のまま残り、7 暦日を超えた過去日は含まないこと
+    from src.analytics.channel_metrics import build_paid_cpa_series_by_granularity
+    from src.analytics.constants import GRANULARITY_ROLLING_7D
+
     roll_in = pd.DataFrame(
         [
-            {"date": "2026-08-01", "channel_group": "Paid Search", "cpa_ga4": 1000.0},
-            {"date": "2026-08-02", "channel_group": "Paid Search", "cpa_ga4": float("nan")},
-            {"date": "2026-08-20", "channel_group": "Paid Search", "cpa_ga4": 4000.0},
+            {"date": "2026-08-01", "channel_group": "Paid Search", "cost_jpy": 10000.0, "application_submit": 10.0, "cpa_ga4": 1000.0, "is_ad_missing": False, "is_ga4_missing": False},
+            {"date": "2026-08-02", "channel_group": "Paid Search", "cost_jpy": float("nan"), "application_submit": 5.0, "cpa_ga4": float("nan"), "is_ad_missing": True, "is_ga4_missing": False},
+            {"date": "2026-08-20", "channel_group": "Paid Search", "cost_jpy": 40000.0, "application_submit": 10.0, "cpa_ga4": 4000.0, "is_ad_missing": False, "is_ga4_missing": False},
         ]
     )
-    roll_out = _apply_rolling_7d(roll_in, "channel_group", "cpa_ga4")
+    roll_out, _, _ = build_paid_cpa_series_by_granularity(roll_in, granularity=GRANULARITY_ROLLING_7D)
     assert pd.isna(roll_out.loc[roll_out["date"] == "2026-08-02", "cpa_ga4"].iloc[0])
     # 8/20 は 8/01 から 19 日離れているので 7 暦日窓では 8/01 を含めず 4000.0 になること
     assert pytest.approx(
         roll_out.loc[roll_out["date"] == "2026-08-20", "cpa_ga4"].iloc[0], abs=1e-9
     ) == 4000.0
+
+
+def test_rolling_7d_aggregated_rate_not_simple_average_and_excludes_missing_both_sides():
+    """7日ローリング合算率が単純平均ではなく合計÷合計であり、欠損日が両側除外・空白保持されること。"""
+    from src.analytics.channel_metrics import (
+        build_channel_series_by_granularity,
+        build_paid_cpa_series_by_granularity,
+        build_platform_cpa_series_by_granularity,
+    )
+    from src.analytics.constants import GRANULARITY_ROLLING_7D, GRANULARITY_WEEKLY
+
+    # 1日目: 1/10 (10%)、2日目: 50/100 (50%) -> 単純平均は 30% だが、合算率は 51/110 = 46.3636...%
+    ch_daily = pd.DataFrame(
+        [
+            {"date": "2026-08-24", "channel_group": "Paid Search", "sessions": 10.0, "form_start": 10.0, "application_submit": 1.0, "form_start_rate": 1.0, "submit_completion_rate": 0.1, "channel_cvr": 0.1},
+            {"date": "2026-08-25", "channel_group": "Paid Search", "sessions": 100.0, "form_start": 100.0, "application_submit": 50.0, "form_start_rate": 1.0, "submit_completion_rate": 0.5, "channel_cvr": 0.5},
+            {"date": "2026-08-26", "channel_group": "Paid Search", "sessions": float("nan"), "form_start": float("nan"), "application_submit": float("nan"), "form_start_rate": float("nan"), "submit_completion_rate": float("nan"), "channel_cvr": float("nan")},
+        ]
+    )
+    series_7d, total_7d, period_avg = build_channel_series_by_granularity(
+        ch_daily, granularity=GRANULARITY_ROLLING_7D, hide_unassigned=False
+    )
+    d25_cvr = series_7d.loc[series_7d["date"] == "2026-08-25", "channel_cvr"].iloc[0]
+    assert pytest.approx(d25_cvr, abs=1e-9) == 51.0 / 110.0
+    assert pytest.approx(total_7d.loc[total_7d["date"] == "2026-08-25", "channel_cvr"].iloc[0], abs=1e-9) == 51.0 / 110.0
+    assert pytest.approx(period_avg["channel_cvr"], abs=1e-9) == 51.0 / 110.0
+    # GA4 欠損日 (8/26) は 7日ローリングでも空白保持 (NaN)
+    assert pd.isna(series_7d.loc[series_7d["date"] == "2026-08-26", "channel_cvr"].iloc[0])
+    assert pd.isna(series_7d.loc[series_7d["date"] == "2026-08-26", "sessions"].iloc[0])
+
+    # 主指標 CPA の 7日ローリング合算：8/25 が広告欠損（cost=NaN だが GA4 submit=100 あり）
+    # 8/26 時点の 7日ローリング CPA は 8/25 の submit=100 を分母に含めず (10000+20000)/(5+10) = 2000 円になること
+    paid_daily = pd.DataFrame(
+        [
+            {"date": "2026-08-24", "channel_group": "Paid Search", "cost_jpy": 10000.0, "application_submit": 5.0, "cpa_ga4": 2000.0, "is_ad_missing": False, "is_ga4_missing": False},
+            {"date": "2026-08-25", "channel_group": "Paid Search", "cost_jpy": float("nan"), "application_submit": 100.0, "cpa_ga4": float("nan"), "is_ad_missing": True, "is_ga4_missing": False},
+            {"date": "2026-08-26", "channel_group": "Paid Search", "cost_jpy": 20000.0, "application_submit": 10.0, "cpa_ga4": 2000.0, "is_ad_missing": False, "is_ga4_missing": False},
+        ]
+    )
+    cpa_7d, avg_by_ch, avg_all = build_paid_cpa_series_by_granularity(paid_daily, granularity=GRANULARITY_ROLLING_7D)
+    assert pd.isna(cpa_7d.loc[cpa_7d["date"] == "2026-08-25", "cpa_ga4"].iloc[0])
+    assert pytest.approx(cpa_7d.loc[cpa_7d["date"] == "2026-08-26", "cpa_ga4"].iloc[0], abs=1e-9) == 30000.0 / 15.0
+    assert pytest.approx(avg_by_ch["Paid Search"], abs=1e-9) == 2000.0
+    assert pytest.approx(avg_all, abs=1e-9) == 2000.0
+
+    # 週次集計も 8/24 (月) 始まりで 8/25 を両側除外して 2000 円
+    cpa_wk, _, _ = build_paid_cpa_series_by_granularity(paid_daily, granularity=GRANULARITY_WEEKLY)
+    assert len(cpa_wk) == 1
+    assert cpa_wk.iloc[0]["date"] == "2026-08-24"
+    assert pytest.approx(cpa_wk.iloc[0]["cpa_ga4"], abs=1e-9) == 2000.0
+
+    # 補助指標（媒体別）CPA も同様に両側除外・空白保持
+    plat_daily = pd.DataFrame(
+        [
+            {"date": "2026-08-24", "platform": "Google広告", "cost_jpy": 10000.0, "platform_conversions": 10.0, "cpa_platform": 1000.0, "is_ad_missing": False},
+            {"date": "2026-08-25", "platform": "Google広告", "cost_jpy": float("nan"), "platform_conversions": float("nan"), "cpa_platform": float("nan"), "is_ad_missing": True},
+            {"date": "2026-08-26", "platform": "Google広告", "cost_jpy": 30000.0, "platform_conversions": 10.0, "cpa_platform": 3000.0, "is_ad_missing": False},
+        ]
+    )
+    plat_7d, plat_avg_map, plat_avg_all = build_platform_cpa_series_by_granularity(
+        plat_daily, granularity=GRANULARITY_ROLLING_7D
+    )
+    assert pd.isna(plat_7d.loc[plat_7d["date"] == "2026-08-25", "cpa_platform"].iloc[0])
+    assert pytest.approx(plat_7d.loc[plat_7d["date"] == "2026-08-26", "cpa_platform"].iloc[0], abs=1e-9) == 2000.0
+    assert pytest.approx(plat_avg_map["Google広告"], abs=1e-9) == 2000.0
+    assert pytest.approx(plat_avg_all, abs=1e-9) == 2000.0
+
+
+def test_change_highlights_detects_drop_and_handles_short_periods():
+    """変化ハイライトが直近7日 vs 前7日の悪化を検知し、短期・単日も安全に扱えること。"""
+    from datetime import date, timedelta
+    from src.analytics.channel_metrics import compute_change_highlights
+
+    base = date(2026, 8, 1)
+    ch_rows = []
+    paid_rows = []
+    for i in range(14):
+        d = (base + timedelta(days=i)).strftime("%Y-%m-%d")
+        is_recent = i >= 7
+        # 直近 7 日で完了率が 20% -> 10% に半減、CPA が 1000円 -> 2000円 に悪化
+        sub = 5 if is_recent else 10
+        cost = 10000.0
+        ch_rows.append(
+            {
+                "date": d,
+                "channel_group": "Paid Search",
+                "sessions": 200.0,
+                "form_start": 50.0,
+                "application_submit": float(sub),
+            }
+        )
+        paid_rows.append(
+            {
+                "date": d,
+                "channel_group": "Paid Search",
+                "cost_jpy": cost,
+                "application_submit": float(sub),
+                "is_ad_missing": False,
+                "is_ga4_missing": False,
+            }
+        )
+
+    ch_df = pd.DataFrame(ch_rows)
+    paid_df = pd.DataFrame(paid_rows)
+    hl = compute_change_highlights(ch_df, paid_df, "2026-08-01", "2026-08-14")
+    assert hl.available is True
+    assert hl.comparison_label == "直近 7 日 vs その前 7 日"
+    assert pytest.approx(hl.submit_completion_rate_diff_pt, abs=1e-9) == -0.10
+    assert pytest.approx(hl.paid_cpa_diff_jpy, abs=1e-9) == 1000.0
+    assert "申込完了率" in hl.headline_note
+    assert "CPA" in hl.headline_note
+
+    # 短期（6日間 -> 後半3日 vs 前半3日）
+    hl_short = compute_change_highlights(ch_df.iloc[:6], paid_df.iloc[:6], "2026-08-01", "2026-08-06")
+    assert hl_short.available is True
+    assert "後半 3 日 vs 前半 3 日" == hl_short.comparison_label
+
+    # 単日（比較不可）
+    hl_single = compute_change_highlights(ch_df.iloc[:1], paid_df.iloc[:1], "2026-08-01", "2026-08-01")
+    assert hl_single.available is False
+
+    # #6: チャネル未選択と片側窓欠損（比較可能指標 0 件）を明確に区別すること
+    hl_no_ch = compute_change_highlights(
+        ch_df.iloc[0:0], paid_df.iloc[0:0], "2026-08-01", "2026-08-14", selected_channels=[]
+    )
+    assert hl_no_ch.available is False
+    assert "チャネル未選択" in hl_no_ch.comparison_label
+
+    # 後半 7 日のみデータあり・前半 7 日はデータ無し -> 全比較指標 None -> 「比較データ不足」
+    hl_one_side = compute_change_highlights(
+        ch_df.iloc[7:], paid_df.iloc[7:], "2026-08-01", "2026-08-14", selected_channels=["Paid Search"]
+    )
+    assert hl_one_side.available is False
+    assert "比較データ不足" in hl_one_side.comparison_label
+    assert "悪化サインは検知されていません" not in hl_one_side.headline_note
+
+
+def test_codex_review_regression_partial_ga4_missing_stacked_avg_gaps_and_lookback():
+    """Codex レビュー指摘 #1, #2, #4, #5 の完全回帰テスト。"""
+    from src.analytics.channel_metrics import (
+        build_channel_series_by_granularity,
+        build_paid_cpa_series_by_granularity,
+        compute_change_highlights,
+    )
+    from src.analytics.constants import (
+        GRANULARITY_DAILY,
+        GRANULARITY_ROLLING_7D,
+        GRANULARITY_WEEKLY,
+    )
+    from src.ui.page_dashboard import (
+        _has_isolated_valid_point,
+        _split_contiguous_valid_segments,
+    )
+
+    term_row = pd.Series(
+        {
+            "term_id": "T-REG",
+            "course_id": "C001",
+            "course_name": "回帰検証講座",
+            "landing_page": "/reg/",
+            "term_name": "2026A",
+            "recruitment_start": "2026-08-01",
+            "recruitment_end": "2026-08-20",
+            "course_start": "2026-09-01",
+            "target_applications": 500,
+            "ad_budget_jpy": 500000,
+        }
+    )
+
+    # --- #1: 同日に Organic Search の GA4 行はあるが Paid Search の GA4 行だけ欠落 ---
+    # 8/01: Paid Search 正常 (cost=10000, submit=10 -> CPA 1000)
+    # 8/02: Organic Search のみ GA4 あり、Paid Search は広告費 10000 のみで GA4 行欠落 -> 両側除外されるべき
+    # 8/03: Paid Search GA4 行ありだが submit=0 (記録上の 0 件 -> 期間・ローリング分母に含める)
+    ga4_partial = pd.DataFrame(
+        [
+            {"date": "2026-08-01", "landing_page": "/reg/", "channel_group": "Paid Search", "sessions": 100, "total_users": 90, "new_users": 80, "engaged_sessions": 60, "form_start": 20, "application_submit": 10},
+            {"date": "2026-08-01", "landing_page": "/reg/", "channel_group": "Organic Search", "sessions": 200, "total_users": 180, "new_users": 150, "engaged_sessions": 100, "form_start": 30, "application_submit": 10},
+            {"date": "2026-08-02", "landing_page": "/reg/", "channel_group": "Organic Search", "sessions": 200, "total_users": 180, "new_users": 150, "engaged_sessions": 100, "form_start": 30, "application_submit": 10},
+        ]
+    )
+    ads_partial = pd.DataFrame(
+        [
+            {"date": "2026-08-01", "platform": "Google広告", "campaign_name": "G1", "course_id": "C001", "term_id": "T-REG", "impressions": 1000, "clicks": 50, "cost_jpy": 10000, "platform_conversions": 10},
+            {"date": "2026-08-02", "platform": "Google広告", "campaign_name": "G1", "course_id": "C001", "term_id": "T-REG", "impressions": 1000, "clicks": 50, "cost_jpy": 10000, "platform_conversions": 10},
+        ]
+    )
+    apps_partial = pd.DataFrame(
+        [
+            {"date": "2026-08-01", "course_id": "C001", "term_id": "T-REG", "applications": 20},
+            {"date": "2026-08-02", "course_id": "C001", "term_id": "T-REG", "applications": 20},
+            # #4: 8/03 は GA4 も広告も欠損し申込のみ存在 -> calendar_gap_dates に入るべき
+            {"date": "2026-08-03", "course_id": "C001", "term_id": "T-REG", "applications": 15},
+        ]
+    )
+    res_p = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4_partial,
+        ads_full_df=ads_partial,
+        apps_full_df=apps_partial,
+        start_date="2026-08-01",
+        end_date="2026-08-03",
+        selected_channels=None,
+        reference_date="2026-08-03",
+    )
+    # 8/02 は Paid Search の GA4 行欠落として両側除外され、期間・週次・ローリングとも CPA = 1,000円（2,000円にならない）
+    ps_sum = res_p.paid_cpa_summary_df[res_p.paid_cpa_summary_df["channel_group"] == "Paid Search"].iloc[0]
+    assert pytest.approx(ps_sum["cpa_ga4"], abs=1e-9) == 1000.0
+    assert ps_sum["excluded_ga4_missing_days"] == 1
+
+    cpa_7d, _, avg_7d = build_paid_cpa_series_by_granularity(
+        res_p.paid_cpa_daily_df, GRANULARITY_ROLLING_7D, gap_dates=res_p.calendar_gap_dates
+    )
+    cpa_wk, _, _ = build_paid_cpa_series_by_granularity(res_p.paid_cpa_daily_df, GRANULARITY_WEEKLY)
+    assert pytest.approx(avg_7d, abs=1e-9) == 1000.0
+    assert pytest.approx(cpa_7d.loc[cpa_7d["date"] == "2026-08-01", "cpa_ga4"].iloc[0], abs=1e-9) == 1000.0
+    assert pd.isna(cpa_7d.loc[cpa_7d["date"] == "2026-08-02", "cpa_ga4"].iloc[0])
+    assert pytest.approx(cpa_wk.iloc[0]["cpa_ga4"], abs=1e-9) == 1000.0
+
+    # #4: 8/03 が calendar_gap_dates に入り、系列に NaN 行として保持され、単独有効点が検知されること
+    assert res_p.calendar_gap_dates == ["2026-08-03"]
+    assert "2026-08-03" in set(cpa_7d["date"])
+    assert pd.isna(cpa_7d.loc[cpa_7d["date"] == "2026-08-03", "cpa_ga4"].iloc[0])
+    assert _has_isolated_valid_point(cpa_7d["cpa_ga4"]) is True
+
+    # 記録上の submit=0（GA4 行あり）は欠損扱いせず広告費を含めること
+    ga4_zero_sub = pd.concat(
+        [
+            ga4_partial[ga4_partial["date"] == "2026-08-01"],
+            pd.DataFrame(
+                [
+                    {"date": "2026-08-02", "landing_page": "/reg/", "channel_group": "Paid Search", "sessions": 50, "total_users": 45, "new_users": 40, "engaged_sessions": 20, "form_start": 5, "application_submit": 0},
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    res_z = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4_zero_sub,
+        ads_full_df=ads_partial,
+        apps_full_df=apps_partial[apps_partial["date"] <= "2026-08-02"],
+        start_date="2026-08-01",
+        end_date="2026-08-02",
+        selected_channels=None,
+        reference_date="2026-08-02",
+    )
+    ps_z = res_z.paid_cpa_summary_df[res_z.paid_cpa_summary_df["channel_group"] == "Paid Search"].iloc[0]
+    assert ps_z["excluded_ga4_missing_days"] == 0
+    assert pytest.approx(ps_z["cpa_ga4"], abs=1e-9) == 2000.0  # (10000+10000)/(10+0)
+
+    # --- #2: 7日ローリング積み上げ上端 == 全体日平均 & 欠損日での積み上げ分割 ---
+    ch_stack = pd.DataFrame(
+        [
+            {"date": "2026-08-01", "channel_group": "Direct", "sessions": 100.0, "form_start": 10.0, "application_submit": 2.0, "form_start_rate": 0.1, "submit_completion_rate": 0.2, "channel_cvr": 0.02},
+            {"date": "2026-08-02", "channel_group": "Direct", "sessions": 100.0, "form_start": 10.0, "application_submit": 2.0, "form_start_rate": 0.1, "submit_completion_rate": 0.2, "channel_cvr": 0.02},
+            {"date": "2026-08-02", "channel_group": "Referral", "sessions": 100.0, "form_start": 10.0, "application_submit": 2.0, "form_start_rate": 0.1, "submit_completion_rate": 0.2, "channel_cvr": 0.02},
+            # 8/03 は gap_date（全欠損日）、8/04 に再開
+            {"date": "2026-08-04", "channel_group": "Direct", "sessions": 100.0, "form_start": 10.0, "application_submit": 2.0, "form_start_rate": 0.1, "submit_completion_rate": 0.2, "channel_cvr": 0.02},
+        ]
+    )
+    s_df, tot_df, _ = build_channel_series_by_granularity(
+        ch_stack, GRANULARITY_ROLLING_7D, gap_dates=["2026-08-03"]
+    )
+    # 8/02: Direct=100, Referral=50 -> 積み上げ上端 150 == 全体日平均 150
+    d2_stack_sum = float(s_df.loc[s_df["date"] == "2026-08-02", "sessions"].sum())
+    d2_tot_avg = float(tot_df.loc[tot_df["date"] == "2026-08-02", "sessions"].iloc[0])
+    assert pytest.approx(d2_stack_sum, abs=1e-9) == 150.0
+    assert pytest.approx(d2_tot_avg, abs=1e-9) == 150.0
+    # 8/03（全欠損日）は NaN で、積み上げセグメントが [8/01..8/02] と [8/04] の 2 区間に分割されること
+    assert s_df.loc[s_df["date"] == "2026-08-03", "sessions"].isna().all()
+    direct_segs = _split_contiguous_valid_segments(
+        s_df[s_df["channel_group"] == "Direct"], "sessions"
+    )
+    assert len(direct_segs) == 2
+
+    # --- #5: 開始日を後ろへ動かしても先行 6 日コンテキストにより同じ日の 7 日ローリング CVR が不変 ---
+    ga4_lb = pd.DataFrame(
+        [
+            {"date": "2026-08-01", "landing_page": "/reg/", "channel_group": "Paid Search", "sessions": 100, "total_users": 90, "new_users": 80, "engaged_sessions": 60, "form_start": 10, "application_submit": 1},
+            {"date": "2026-08-02", "landing_page": "/reg/", "channel_group": "Paid Search", "sessions": 10, "total_users": 10, "new_users": 10, "engaged_sessions": 5, "form_start": 10, "application_submit": 5},
+        ]
+    )
+    res_full_start = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4_lb,
+        ads_full_df=ads_partial.iloc[0:0],
+        apps_full_df=apps_partial.iloc[0:0],
+        start_date="2026-08-01",
+        end_date="2026-08-02",
+        selected_channels=None,
+        reference_date="2026-08-02",
+    )
+    res_late_start = analyze_term_dashboard(
+        term_row=term_row,
+        ga4_full_df=ga4_lb,
+        ads_full_df=ads_partial.iloc[0:0],
+        apps_full_df=apps_partial.iloc[0:0],
+        start_date="2026-08-02",
+        end_date="2026-08-02",
+        selected_channels=None,
+        reference_date="2026-08-02",
+    )
+    s1, _, avg1 = build_channel_series_by_granularity(
+        res_full_start.rolling_channel_daily_df,
+        GRANULARITY_ROLLING_7D,
+        display_start_date=res_full_start.overall.start_date,
+    )
+    s2, _, avg2 = build_channel_series_by_granularity(
+        res_late_start.rolling_channel_daily_df,
+        GRANULARITY_ROLLING_7D,
+        display_start_date=res_late_start.overall.start_date,
+    )
+    cvr_0802_from_01 = float(s1.loc[s1["date"] == "2026-08-02", "channel_cvr"].iloc[0])
+    cvr_0802_from_02 = float(s2.loc[s2["date"] == "2026-08-02", "channel_cvr"].iloc[0])
+    # どちらも 8/01..8/02 の合算 (1+5)/(100+10) = 6/110 で完全一致！
+    assert pytest.approx(cvr_0802_from_01, abs=1e-9) == 6.0 / 110.0
+    assert pytest.approx(cvr_0802_from_02, abs=1e-9) == 6.0 / 110.0
+    # 一方、水平点線の期間平均 (avg2) は表示期間 (8/02 のみ = 5/10 = 0.5) に一致する
+    assert pytest.approx(avg1["channel_cvr"], abs=1e-9) == 6.0 / 110.0
+    assert pytest.approx(avg2["channel_cvr"], abs=1e-9) == 0.5
+    # 表示行には先行日 (8/01) が混入していないこと
+    assert list(s2["date"]) == ["2026-08-02"]
+    _ = GRANULARITY_DAILY
+    _ = compute_change_highlights
