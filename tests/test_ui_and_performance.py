@@ -16,9 +16,11 @@ from src.analytics.constants import ALL_KNOWN_CHANNELS
 from src.analytics.progress import compute_term_progress_table
 from src.db.repository import (
     load_ads_daily,
+    load_ads_daily_for_progress,
     load_applications_daily,
     load_course_master,
     load_ga4_daily,
+    load_ga4_daily_presence_summary,
     upsert_ads_daily,
     upsert_applications_daily,
     upsert_course_master,
@@ -189,8 +191,15 @@ def test_ui_all_three_pages_with_synthetic_data_always_runs(tmp_path: Path):
     assert not at.exception
     assert any("2026-08-25" in w.value for w in at.warning)
 
-    # 7日移動平均・チャネル絞込・期間外チェックの操作でも例外が起きないこと
-    at.checkbox(key="dashboard_smooth_cvr_7d").check().run()
+    # 共通粒度（7日ローリング合算→週次→日次）・表示形式・期間外チェックの操作でも例外が起きないこと
+    gran_radio = at.radio(key="dashboard_granularity_radio")
+    gran_radio.set_value(gran_radio.options[1]).run()  # 週次集計
+    assert not at.exception
+    gran_radio = at.radio(key="dashboard_granularity_radio")
+    gran_radio.set_value(gran_radio.options[2]).run()  # 日次（詳細）
+    assert not at.exception
+    sess_radio = at.radio(key="dashboard_sessions_chart_mode")
+    sess_radio.set_value(sess_radio.options[1]).run()  # 折れ線切替
     assert not at.exception
     at.checkbox(key="include_out_A-2026A").check().run()
     assert not at.exception
@@ -289,11 +298,14 @@ def test_ui_all_three_pages_with_real_dummy_data(tmp_path: Path):
     assert not at.exception
     assert any("2026-08-25" in w.value for w in at.warning)
 
-    # CVR 段階切替ラジオ・7日移動平均トグルを変更してもエラーが起きないこと
+    # CVR 段階切替ラジオ・共通粒度ラジオ・個別線チェックを変更してもエラーが起きないこと
     cvr_radio = at.radio(key="dashboard_cvr_stage_radio")
     cvr_radio.set_value(cvr_radio.options[1]).run()
     assert not at.exception
-    at.checkbox(key="dashboard_smooth_cvr_7d").check().run()
+    gran_radio = at.radio(key="dashboard_granularity_radio")
+    gran_radio.set_value(gran_radio.options[1]).run()
+    assert not at.exception
+    at.checkbox(key="dashboard_show_individual_cvr").uncheck().run()
     assert not at.exception
 
     # サイドバーで画面 3（データ取り込み）へ切り替え、未選択時は取込ボタンが disabled であること
@@ -374,32 +386,104 @@ def test_performance_50k_rows_within_m5_target(tmp_path: Path):
     upsert_ads_daily(pd.DataFrame(ads_rows), db_path=db)
     upsert_ga4_daily(pd.DataFrame(ga4_rows), db_path=db)
 
-    # DB 読込＋全講座進捗計算（初回表示のバックエンド処理時間）
+    # DB 読込（SQL 軽量集約）＋全講座進捗計算（初回表示のバックエンド処理時間）
     t0 = time.perf_counter()
     master_df = load_course_master(db)
-    ga4_df = load_ga4_daily(db)
-    ads_df = load_ads_daily(db)
+    ga4_presence_df = load_ga4_daily_presence_summary(db)
+    ads_prog_df = load_ads_daily_for_progress(db)
     apps_df = load_applications_daily(db)
-    progress_df, _ = compute_term_progress_table(master_df, apps_df, ads_df, reference_date=dates[-1])
+    progress_df, _ = compute_term_progress_table(
+        master_df, apps_df, ads_prog_df, reference_date=dates[-1], ga4_df=ga4_presence_df
+    )
     t_initial_backend = time.perf_counter() - t0
 
     assert len(progress_df) == n_courses
     assert t_initial_backend < 3.0, f"5万行読込+進捗計算が目標 3.0 秒超過: {t_initial_backend:.3f}s"
 
-    # 絞り込み切替相当（メモリキャッシュ済みテーブルから 1 講座分析を実行）
+    # 絞り込み切替相当（SQL プッシュダウンで選択講座・期間のみ取得し 1 講座分析を実行）
     t1 = time.perf_counter()
     target_term = master_df.iloc[0]
+    t_start = str(target_term["recruitment_start"])
+    t_end = str(target_term["recruitment_end"])
     res = analyze_term_dashboard(
         term_row=target_term,
-        ga4_full_df=ga4_df,
-        ads_full_df=ads_df,
-        apps_full_df=apps_df,
-        start_date=str(target_term["recruitment_start"]),
-        end_date=str(target_term["recruitment_end"]),
+        ga4_full_df=load_ga4_daily(
+            db, landing_page=str(target_term["landing_page"]), start_date=t_start, end_date=t_end
+        ),
+        ads_full_df=load_ads_daily(db, term_id=str(target_term["term_id"])),
+        apps_full_df=load_applications_daily(
+            db, term_id=str(target_term["term_id"]), start_date=t_start, end_date=t_end
+        ),
+        start_date=t_start,
+        end_date=t_end,
         selected_channels=list(ALL_KNOWN_CHANNELS),
         reference_date=dates[-1],
+        master_df=master_df,
     )
     t_filter_switch = time.perf_counter() - t1
 
     assert not res.channel_summary_df.empty
     assert t_filter_switch < 1.0, f"5万行でのフィルタ切替計算が目標 1.0 秒超過: {t_filter_switch:.3f}s"
+
+    # DB コネクションの確実なクローズ確認（Windows で即削除可能）
+    db.unlink()
+    assert not db.exists()
+
+
+def test_cache_auto_invalidates_on_external_db_update(tmp_path: Path):
+    """#9: 画面 3 以外の経路で同じ DB・同じ基準日の数値を更新してもキャッシュが自動失効すること。"""
+    from src.ui.components import clear_data_cache, load_dashboard_analysis_cached
+
+    clear_data_cache()
+    db = tmp_path / "ext_update.db"
+    upsert_course_master(
+        pd.DataFrame(
+            [
+                {
+                    "term_id": "EXT-1",
+                    "course_id": "C001",
+                    "course_name": "外部更新テスト",
+                    "landing_page": "/ext/",
+                    "term_name": "2026A",
+                    "recruitment_start": "2026-10-01",
+                    "recruitment_end": "2026-10-10",
+                    "course_start": "2026-10-20",
+                    "target_applications": 500,
+                    "ad_budget_jpy": 100000,
+                }
+            ]
+        ),
+        db_path=db,
+    )
+    upsert_ga4_daily(
+        pd.DataFrame(
+            [
+                {"date": "2026-10-01", "landing_page": "/ext/", "channel_group": "Organic Search", "sessions": 1000, "total_users": 900, "new_users": 800, "engaged_sessions": 500, "form_start": 200, "application_submit": 90}
+            ]
+        ),
+        db_path=db,
+    )
+    upsert_applications_daily(
+        pd.DataFrame(
+            [{"date": "2026-10-01", "course_id": "C001", "term_id": "EXT-1", "applications": 100}]
+        ),
+        db_path=db,
+    )
+
+    res1 = load_dashboard_analysis_cached(
+        str(db), "EXT-1", "2026-10-01", "2026-10-01", None, "2026-10-01"
+    )
+    assert res1.overall.actual_applications == 100
+
+    # clear_data_cache() を呼ばずに別経路で同じ基準日 (2026-10-01) の申込数を 100 -> 200 に上書き
+    upsert_applications_daily(
+        pd.DataFrame(
+            [{"date": "2026-10-01", "course_id": "C001", "term_id": "EXT-1", "applications": 200}]
+        ),
+        db_path=db,
+    )
+    res2 = load_dashboard_analysis_cached(
+        str(db), "EXT-1", "2026-10-01", "2026-10-01", None, "2026-10-01"
+    )
+    assert res2.overall.actual_applications == 200
+    db.unlink()

@@ -34,10 +34,16 @@ def _count_existing_keys(
     if not key_tuples:
         return 0
     cols_expr = ", ".join(key_columns)
-    existing_keys = {
-        tuple(row)
-        for row in conn.execute(f"SELECT {cols_expr} FROM {table}").fetchall()
-    }
+    if key_columns[0] == "date":
+        dates = [str(k[0]) for k in key_tuples]
+        min_d, max_d = min(dates), max(dates)
+        rows = conn.execute(
+            f"SELECT {cols_expr} FROM {table} WHERE date >= ? AND date <= ?",
+            (min_d, max_d),
+        ).fetchall()
+    else:
+        rows = conn.execute(f"SELECT {cols_expr} FROM {table}").fetchall()
+    existing_keys = {tuple(row) for row in rows}
     if not existing_keys:
         return 0
     return sum(1 for k in key_tuples if k in existing_keys)
@@ -382,6 +388,117 @@ def load_applications_daily(
         return pd.read_sql_query(sql, conn, params=params)
 
 
+def load_ga4_daily_presence_summary(
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> pd.DataFrame:
+    """画面 1（目標進捗一覧）向けに、募集期間内の GA4 存在・フォーム遷移・有料流入有無を SQL で軽量集約する。"""
+    init_db(db_path)
+    # CROSS JOIN で小テーブル course_master を外ループに固定し、
+    # ga4_daily を複合インデックス (landing_page, date) のレンジ検索で引く（募集期間外の大量行スキャンを回避）
+    sql = """
+        SELECT
+            g.date,
+            g.landing_page,
+            MAX(CASE WHEN g.form_start > 0 THEN 1 ELSE 0 END) AS has_form_start,
+            MAX(
+                CASE
+                    WHEN g.channel_group IN ('Paid Search', 'Paid Social') AND g.sessions > 0
+                    THEN 1 ELSE 0
+                END
+            ) AS has_paid_sessions
+        FROM course_master m
+        CROSS JOIN ga4_daily g
+        WHERE g.landing_page = m.landing_page
+          AND g.date >= m.recruitment_start
+          AND g.date <= m.recruitment_end
+        GROUP BY g.landing_page, g.date
+        ORDER BY g.landing_page ASC, g.date ASC
+    """
+    with get_connection(db_path) as conn:
+        return pd.read_sql_query(sql, conn)
+
+
+def load_ads_daily_for_progress(
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> pd.DataFrame:
+    """画面 1（目標進捗一覧）向けに、広告実績を (term_id, course_id, date, platform) 単位へ SQL 集約する。"""
+    init_db(db_path)
+    sql = """
+        SELECT
+            date,
+            course_id,
+            term_id,
+            platform,
+            SUM(cost_jpy) AS cost_jpy
+        FROM ads_daily
+        GROUP BY term_id, course_id, date, platform
+        ORDER BY date ASC, term_id ASC, platform ASC
+    """
+    with get_connection(db_path) as conn:
+        return pd.read_sql_query(sql, conn)
+
+
+def load_lp_ga4_date_bounds(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    landing_page: str = "",
+) -> tuple[str | None, str | None]:
+    """指定 LP の GA4 データ最小日・最大日をインデックス検索で高速取得する。"""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT MIN(date), MAX(date) FROM ga4_daily WHERE landing_page = ?",
+            (landing_page,),
+        ).fetchone()
+    if not row or row[0] is None:
+        return None, None
+    return str(row[0]), str(row[1])
+
+
+def load_lp_ga4_channels(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    landing_page: str = "",
+) -> list[str]:
+    """指定 LP の GA4 データに存在するチャネル一覧を高速取得する。"""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT channel_group FROM ga4_daily WHERE landing_page = ? ORDER BY channel_group ASC",
+            (landing_page,),
+        ).fetchall()
+    return [str(r[0]) for r in rows if r[0] is not None]
+
+
+def load_term_common_max_date(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    course_id: str = "",
+    term_id: str = "",
+    landing_page: str = "",
+    start_date: str = "",
+    end_date: str = "",
+) -> str | None:
+    """募集期間内において申込実績と GA4 の両方に同じ日付が存在する共通最新日を SQL で取得する。"""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT MAX(a.date)
+            FROM applications_daily a
+            WHERE a.term_id = ?
+              AND a.course_id = ?
+              AND a.date >= ?
+              AND a.date <= ?
+              AND EXISTS (
+                  SELECT 1
+                  FROM ga4_daily g
+                  WHERE g.landing_page = ?
+                    AND g.date = a.date
+              )
+            """,
+            (term_id, course_id, start_date, end_date, landing_page),
+        ).fetchone()
+    return str(row[0]) if row and row[0] else None
+
+
 def load_import_logs(
     db_path: Path | str = DEFAULT_DB_PATH,
     limit: int = 30,
@@ -429,9 +546,11 @@ def get_database_summary(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, obj
             "max_date": cm_range[1],
         }
         for table in ("ga4_daily", "ads_daily", "applications_daily"):
-            cnt, min_d, max_d = conn.execute(
-                f"SELECT COUNT(*), MIN(date), MAX(date) FROM {table}"
-            ).fetchone()
+            # COUNT(*) と MIN(date)/MAX(date) を分離することで、
+            # MIN/MAX は PK 先頭列のインデックス端検索 O(log N)、COUNT(*) は最軽量インデックス走査になる
+            cnt = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            min_d = conn.execute(f"SELECT MIN(date) FROM {table}").fetchone()[0]
+            max_d = conn.execute(f"SELECT MAX(date) FROM {table}").fetchone()[0]
             tables_info[table] = {"rows": cnt, "min_date": min_d, "max_date": max_d}
         last_log = conn.execute(
             """
@@ -445,7 +564,12 @@ def get_database_summary(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, obj
         ).fetchone()
         last_imported_at = last_log[0] if last_log else None
 
-    ref_date = get_reference_date(db_path)
+    max_dates = [
+        str(tables_info[t]["max_date"])
+        for t in ("applications_daily", "ga4_daily", "ads_daily")
+        if tables_info[t]["max_date"]
+    ]
+    ref_date = max(max_dates) if max_dates else None
     return {
         "tables": tables_info,
         "reference_date": ref_date,

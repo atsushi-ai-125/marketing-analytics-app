@@ -13,13 +13,14 @@ import streamlit as st
 
 from src.analytics.constants import DATASET_DISPLAY_ORDER, DATASET_LABELS
 from src.db.repository import load_import_logs
-from src.ingestion.loader import ingest_files, run_post_import_checks
+from src.ingestion.loader import ingest_files
 from src.ingestion.validators import detect_dataset_type, read_raw_csv
 from src.ui.components import (
     clear_data_cache,
     fmt_int,
     get_active_db_path,
-    load_all_tables_cached,
+    load_post_import_checks_cached,
+    load_sidebar_context_cached,
     render_section_header,
 )
 
@@ -165,7 +166,7 @@ def render_page_import() -> None:
             box_variant="actual",
         )
 
-        data = load_all_tables_cached(str(db_path))
+        data = load_sidebar_context_cached(str(db_path))
         summary: dict[str, object] = data["summary"]  # type: ignore[assignment]
         tables_info: dict[str, dict[str, object]] = summary["tables"]  # type: ignore[assignment]
 
@@ -184,9 +185,9 @@ def render_page_import() -> None:
             )
         st.dataframe(pd.DataFrame(status_rows), width="stretch", hide_index=True)
 
-        # 現在の DB 状態に対する横断整合性・欠損チェック結果を常設表示（再訪時も確認可能）
+        # 現在の DB 状態に対する横断整合性・欠損チェック結果を常設表示（キャッシュ済み）
         if summary.get("has_core_data"):
-            current_checks = run_post_import_checks(db_path=db_path)
+            current_checks = load_post_import_checks_cached(str(db_path))
             if current_checks.warnings:
                 with st.expander(
                     f"⚠️ 現在のデータに対する整合性・欠損警告（{len(current_checks.warnings)} 件）",

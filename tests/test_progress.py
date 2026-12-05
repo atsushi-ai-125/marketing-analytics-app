@@ -344,3 +344,198 @@ def test_missing_apps_partial_apps_zero_expected_share_and_deadline_boundary():
     assert partial["apps_missing_days"] == 1
     assert partial["status"] == STATUS_INDETERMINATE
     assert pytest.approx(partial["recent_7d_avg"], abs=1e-9) == 10.0
+
+
+def test_sql_lightweight_loaders_match_full_table_and_close_connections(tmp_path):
+    """SQL 軽量集約ローダー経由の進捗結果がフルテーブル読込と完全一致し、DB 接続が確実にクローズされること。"""
+    from src.db.repository import (
+        load_ads_daily,
+        load_ads_daily_for_progress,
+        load_applications_daily,
+        load_course_master,
+        load_ga4_daily,
+        load_ga4_daily_presence_summary,
+        upsert_ads_daily,
+        upsert_applications_daily,
+        upsert_course_master,
+        upsert_ga4_daily,
+    )
+
+    db = tmp_path / "progress_sql_pushdown.db"
+    master = pd.DataFrame(
+        [
+            {
+                "term_id": "DONE-1",
+                "course_id": "C001",
+                "course_name": "完了講座",
+                "landing_page": "/c1/",
+                "term_name": "2026S",
+                "recruitment_start": "2026-01-01",
+                "recruitment_end": "2026-01-03",
+                "course_start": "2026-01-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+            {
+                "term_id": "ACT-1",
+                "course_id": "C002",
+                "course_name": "募集中講座",
+                "landing_page": "/c2/",
+                "term_name": "2026A",
+                "recruitment_start": "2026-10-01",
+                "recruitment_end": "2026-10-10",
+                "course_start": "2026-10-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+            {
+                "term_id": "ACT-NOADS",
+                "course_id": "C003",
+                "course_name": "広告未登録講座",
+                "landing_page": "/c3/",
+                "term_name": "2026A",
+                "recruitment_start": "2026-10-01",
+                "recruitment_end": "2026-10-10",
+                "course_start": "2026-10-20",
+                "target_applications": 100,
+                "ad_budget_jpy": 100000,
+            },
+        ]
+    )
+    apps = pd.DataFrame(
+        [
+            {"date": "2026-01-01", "course_id": "C001", "term_id": "DONE-1", "applications": 40},
+            {"date": "2026-01-02", "course_id": "C001", "term_id": "DONE-1", "applications": 20},
+            {"date": "2026-01-03", "course_id": "C001", "term_id": "DONE-1", "applications": 40},
+            {"date": "2026-10-01", "course_id": "C002", "term_id": "ACT-1", "applications": 15},
+            {"date": "2026-10-02", "course_id": "C002", "term_id": "ACT-1", "applications": 15},
+            {"date": "2026-10-01", "course_id": "C003", "term_id": "ACT-NOADS", "applications": 10},
+            {"date": "2026-10-02", "course_id": "C003", "term_id": "ACT-NOADS", "applications": 10},
+        ]
+    )
+    ads = pd.DataFrame(
+        [
+            {"date": "2026-10-01", "platform": "Google広告", "campaign_name": "ACT1_G1", "course_id": "C002", "term_id": "ACT-1", "impressions": 1000, "clicks": 50, "cost_jpy": 5000, "platform_conversions": 5},
+            {"date": "2026-10-01", "platform": "Google広告", "campaign_name": "ACT1_G2", "course_id": "C002", "term_id": "ACT-1", "impressions": 1000, "clicks": 50, "cost_jpy": 7000, "platform_conversions": 6},
+        ]
+    )
+    ga4 = pd.DataFrame(
+        [
+            # 募集期間外ノイズ（SQL 軽量集約では除外されても進捗結果に一切影響しないこと）
+            {"date": "2026-09-15", "landing_page": "/c2/", "channel_group": "Organic Search", "sessions": 999, "total_users": 900, "new_users": 800, "engaged_sessions": 500, "form_start": 0, "application_submit": 0},
+            {"date": "2026-10-01", "landing_page": "/c2/", "channel_group": "Paid Search", "sessions": 200, "total_users": 180, "new_users": 150, "engaged_sessions": 100, "form_start": 20, "application_submit": 8},
+            {"date": "2026-10-02", "landing_page": "/c2/", "channel_group": "Organic Search", "sessions": 200, "total_users": 180, "new_users": 150, "engaged_sessions": 100, "form_start": 20, "application_submit": 8},
+            {"date": "2026-10-02", "landing_page": "/c3/", "channel_group": "Paid Social", "sessions": 120, "total_users": 100, "new_users": 90, "engaged_sessions": 60, "form_start": 10, "application_submit": 4},
+        ]
+    )
+
+    upsert_course_master(master, db_path=db)
+    upsert_applications_daily(apps, db_path=db)
+    upsert_ads_daily(ads, db_path=db)
+    upsert_ga4_daily(ga4, db_path=db)
+
+    m_df = load_course_master(db)
+    apps_df = load_applications_daily(db)
+
+    full_tbl, full_model = compute_term_progress_table(
+        m_df, apps_df, load_ads_daily(db), reference_date="2026-10-02", ga4_df=load_ga4_daily(db)
+    )
+    lite_tbl, lite_model = compute_term_progress_table(
+        m_df,
+        apps_df,
+        load_ads_daily_for_progress(db),
+        reference_date="2026-10-02",
+        ga4_df=load_ga4_daily_presence_summary(db),
+    )
+
+    pd.testing.assert_frame_equal(full_tbl, lite_tbl)
+    assert full_model.completed_term_ids == lite_model.completed_term_ids
+
+    # コネクションが確実にクローズされていれば Windows でも即座にファイル削除できる（WinError 32 回帰防止）
+    db.unlink()
+    assert not db.exists()
+
+
+def test_common_max_date_strict_intersection_and_pragma_close_on_error(tmp_path, monkeypatch):
+    """#7: 共通最新日 SQL が厳密な積集合の最大日を返し、#8: PRAGMA 例外時も conn.close() が呼ばれること。"""
+    import sqlite3
+    from src.db.repository import (
+        load_term_common_max_date,
+        upsert_applications_daily,
+        upsert_course_master,
+        upsert_ga4_daily,
+    )
+    from src.db.schema import get_connection
+
+    # #7: GA4 は {10/01, 10/03}、申込は {10/01, 10/02} -> 共通最新日は 10/02 ではなく 10/01
+    db = tmp_path / "common_max.db"
+    upsert_course_master(
+        pd.DataFrame(
+            [
+                {
+                    "term_id": "T-CM",
+                    "course_id": "C001",
+                    "course_name": "共通日テスト",
+                    "landing_page": "/cm/",
+                    "term_name": "2026A",
+                    "recruitment_start": "2026-10-01",
+                    "recruitment_end": "2026-10-10",
+                    "course_start": "2026-10-20",
+                    "target_applications": 100,
+                    "ad_budget_jpy": 100000,
+                }
+            ]
+        ),
+        db_path=db,
+    )
+    upsert_ga4_daily(
+        pd.DataFrame(
+            [
+                {"date": "2026-10-01", "landing_page": "/cm/", "channel_group": "Organic Search", "sessions": 100, "total_users": 90, "new_users": 80, "engaged_sessions": 50, "form_start": 10, "application_submit": 5},
+                {"date": "2026-10-03", "landing_page": "/cm/", "channel_group": "Organic Search", "sessions": 100, "total_users": 90, "new_users": 80, "engaged_sessions": 50, "form_start": 10, "application_submit": 5},
+            ]
+        ),
+        db_path=db,
+    )
+    upsert_applications_daily(
+        pd.DataFrame(
+            [
+                {"date": "2026-10-01", "course_id": "C001", "term_id": "T-CM", "applications": 5},
+                {"date": "2026-10-02", "course_id": "C001", "term_id": "T-CM", "applications": 5},
+            ]
+        ),
+        db_path=db,
+    )
+    assert (
+        load_term_common_max_date(
+            db,
+            course_id="C001",
+            term_id="T-CM",
+            landing_page="/cm/",
+            start_date="2026-10-01",
+            end_date="2026-10-10",
+        )
+        == "2026-10-01"
+    )
+    db.unlink()
+
+    # #8: PRAGMA 実行時に例外が発生しても conn.close() が必ず 1 回呼ばれること
+    closed_calls = []
+
+    class _FakeConn:
+        row_factory = None
+
+        def execute(self, sql):
+            raise sqlite3.OperationalError("simulated pragma error")
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            closed_calls.append(True)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *_a, **_kw: _FakeConn())
+    with pytest.raises(sqlite3.OperationalError):
+        with get_connection(tmp_path / "dummy.db"):
+            pass
+    assert len(closed_calls) == 1

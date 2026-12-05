@@ -1,14 +1,14 @@
 """画面 2：流入チャネル別時系列ダッシュボード（M-2）。
 
-重要設計原則（Step 1 / Step 2 合意事項 + UI/UX 改善反映）:
+重要設計原則（合意事項 + M-5 検証後リファクタリング反映）:
+- SQL プッシュダウン（選択講座・選択期間のみ取得）＋結果キャッシュ＋ `@st.fragment` 部分再描画＋
+  日次詳細テーブル遅延描画により、50 万〜100 万行規模でも快適な応答性を確保する。
 - 上部の共通フィルタ（①講座・②期間）の直下にセクション A（講座全体サマリー：全チャネル合計・実測ベース）を配置し、
-  その下に「③ 流入チャネル絞り込み」とセクション B・C を配置することで、
-  「チャネルを変えてもセクション A が動かない」誤認を構造的に防止する。
-- セクション B（チャネル別アクセス・3段階 CVR：すべて GA4 計測値）では、全グラフ共通の固定配色を採用し、
-  少量チャネル（Unassigned）のノイズ除外や暦日 7 日移動平均（欠損日空白保持）を任意切替できる。
-- セクション C は主指標（チャネル別 GA4 本申込ベース CPA）と補助指標（媒体別 媒体申告 CPA）を
-  タブで明確に分け、両タブとも選択チャネルに連動させる。広告欠損日・GA4 欠損日は
-  警告表示＋グラフ上の欠損帯マーカー＋日次欠損（—）＋期間 CPA 両側除外で集計する。
+  その下に「③ 流入チャネル絞り込み」「④ グラフの表示粒度（共通）」と変化の当たり付け・セクション B・C を配置する。
+- 画面 2 共通の集計粒度切替（7 日ローリング合算［デフォルト］ / 週次集計 / 日次［詳細］）を 1 箇所に統合し、
+  7 日ローリング合算は単純な日次率平均ではなく「直近 7 日合計分子 ÷ 直近 7 日合計分母（欠損日両側除外・欠損日空白保持）」で算出する。
+- セクション B は「全体→個別」の 2 段階表示（セッション＝積み上げ面デフォルト、CVR＝選択チャネル合計太線＋期間平均点線＋薄めの個別線）とし、
+  セクション C は主指標（GA4 本申込ベース CPA）と補助指標（媒体申告 CV ベース CPA）をタブで分離し期間平均点線と欠損縦帯を併記する。
 """
 
 from __future__ import annotations
@@ -17,11 +17,16 @@ from datetime import date, datetime, timedelta
 from typing import Callable
 
 import pandas as pd
-import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from src.analytics.channel_metrics import analyze_term_dashboard
+from src.analytics.channel_metrics import (
+    DashboardAnalysisResult,
+    build_channel_series_by_granularity,
+    build_paid_cpa_series_by_granularity,
+    build_platform_cpa_series_by_granularity,
+    compute_change_highlights,
+)
 from src.analytics.constants import (
     ALL_KNOWN_CHANNELS,
     BADGE_ACTUAL,
@@ -32,17 +37,26 @@ from src.analytics.constants import (
     BADGE_GA4,
     BADGE_MEASUREMENT_RATE,
     CHANNEL_COLOR_MAP,
+    GRANULARITY_DAILY,
+    GRANULARITY_LABELS,
+    GRANULARITY_OPTIONS,
+    GRANULARITY_ROLLING_7D,
+    GRANULARITY_WEEKLY,
     LABEL_MISSING,
     LABEL_NOT_APPLICABLE,
     LABEL_NOT_CALCULABLE,
     PLATFORM_COLOR_MAP,
 )
 from src.ui.components import (
+    fmt_float,
     fmt_int,
     fmt_jpy,
     fmt_pct,
+    fmt_signed_pct_pt,
     get_active_db_path,
-    load_all_tables_cached,
+    load_dashboard_analysis_cached,
+    load_sidebar_context_cached,
+    load_term_filter_meta_cached,
     render_empty_db_guide,
     render_section_header,
 )
@@ -96,32 +110,11 @@ def _add_missing_date_markers(fig: go.Figure, missing_dates: list[str]) -> None:
         )
 
 
-def _apply_rolling_7d(
-    df: pd.DataFrame,
-    group_col: str,
-    value_col: str,
-) -> pd.DataFrame:
-    """グループ別に暦日 7 日移動平均を算出する（元値が欠損・算出不可の日は空白のまま残す）。"""
-    out = df.sort_values([group_col, "date"]).copy()
-    if out.empty:
-        return out
-    dt_series = pd.to_datetime(out["date"])
-    rolled_parts: list[pd.Series] = []
-    for _, grp in out.groupby(group_col, sort=False):
-        orig = pd.to_numeric(grp[value_col], errors="coerce")
-        indexed = pd.Series(orig.values, index=dt_series.loc[grp.index])
-        rolling_mean = indexed.rolling("7D", min_periods=1).mean()
-        masked = pd.Series(rolling_mean.values, index=grp.index).where(orig.notna(), float("nan"))
-        rolled_parts.append(masked)
-    if rolled_parts:
-        out[value_col] = pd.concat(rolled_parts).reindex(out.index)
-    return out
-
-
 def _compute_safe_out_of_period_bounds(
     term_row: pd.Series,
     master_df: pd.DataFrame,
-    lp_ga4: pd.DataFrame,
+    lp_min_date: str | None,
+    lp_max_date: str | None,
     eff_rec_end: str,
 ) -> tuple[str, str]:
     """同一 LP の別募集回と重ならない範囲で「募集期間外」の選択可能下限・上限日を算出する。"""
@@ -130,17 +123,25 @@ def _compute_safe_out_of_period_bounds(
     term_id = str(term_row["term_id"])
     lp = str(term_row["landing_page"])
 
-    min_avail = min(rec_start, str(lp_ga4["date"].min())) if not lp_ga4.empty else rec_start
-    max_avail = max(eff_rec_end, str(lp_ga4["date"].max())) if not lp_ga4.empty else eff_rec_end
+    min_avail = min(rec_start, lp_min_date) if lp_min_date else rec_start
+    max_avail = max(eff_rec_end, lp_max_date) if lp_max_date else eff_rec_end
 
     others = master_df[(master_df["landing_page"] == lp) & (master_df["term_id"] != term_id)]
     if not others.empty:
-        prev_ends = [str(r.recruitment_end) for r in others.itertuples(index=False) if str(r.recruitment_end) < rec_start]
+        prev_ends = [
+            str(r.recruitment_end)
+            for r in others.itertuples(index=False)
+            if str(r.recruitment_end) < rec_start
+        ]
         if prev_ends:
             prev_limit = (_str_to_date(max(prev_ends)) + timedelta(days=1)).strftime("%Y-%m-%d")
             min_avail = max(min_avail, min(prev_limit, rec_start))
 
-        next_starts = [str(r.recruitment_start) for r in others.itertuples(index=False) if str(r.recruitment_start) > rec_end]
+        next_starts = [
+            str(r.recruitment_start)
+            for r in others.itertuples(index=False)
+            if str(r.recruitment_start) > rec_end
+        ]
         if next_starts:
             next_limit = (_str_to_date(min(next_starts)) - timedelta(days=1)).strftime("%Y-%m-%d")
             max_avail = min(max_avail, max(next_limit, eff_rec_end))
@@ -148,21 +149,59 @@ def _compute_safe_out_of_period_bounds(
     return min_avail, max(min_avail, max_avail)
 
 
+def _granularity_suffix(granularity: str, is_sessions: bool = False) -> str:
+    if granularity == GRANULARITY_ROLLING_7D:
+        return "（7日ローリング1日平均）" if is_sessions else "（7日ローリング合算）"
+    if granularity == GRANULARITY_WEEKLY:
+        return "（週次合計）" if is_sessions else "（週次合算）"
+    return "（日次）"
+
+
+def _split_contiguous_valid_segments(df: pd.DataFrame, value_col: str) -> list[pd.DataFrame]:
+    """NaN（欠損日）を境目に連続した有効区間へ分割する（積み上げ面グラフの欠損跨ぎ防止用）。"""
+    if df.empty:
+        return []
+    ordered = df.sort_values("date").reset_index(drop=True)
+    valid = ordered[value_col].notna().tolist()
+    segments: list[pd.DataFrame] = []
+    seg_start: int | None = None
+    for idx, is_ok in enumerate(valid):
+        if is_ok and seg_start is None:
+            seg_start = idx
+        elif not is_ok and seg_start is not None:
+            segments.append(ordered.iloc[seg_start:idx])
+            seg_start = None
+    if seg_start is not None:
+        segments.append(ordered.iloc[seg_start:])
+    return segments
+
+
+def _has_isolated_valid_point(y_series: pd.Series) -> bool:
+    """有効値が 1 点のみ、または前後に欠損が挟まれた孤立点がある場合に True を返す。"""
+    valid = pd.to_numeric(y_series, errors="coerce").notna().tolist()
+    n = len(valid)
+    for idx, is_ok in enumerate(valid):
+        if not is_ok:
+            continue
+        prev_ok = idx > 0 and valid[idx - 1]
+        next_ok = idx + 1 < n and valid[idx + 1]
+        if not prev_ok and not next_ok:
+            return True
+    return False
+
+
 def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
     """画面 2：流入チャネル別時系列ダッシュボードを描画する。"""
     st.title("📈 流入チャネル別 時系列ダッシュボード")
 
     db_path = get_active_db_path()
-    data = load_all_tables_cached(str(db_path))
-    summary: dict[str, object] = data["summary"]  # type: ignore[assignment]
+    ctx = load_sidebar_context_cached(str(db_path))
+    summary: dict[str, object] = ctx["summary"]  # type: ignore[assignment]
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
         return
 
-    master_df: pd.DataFrame = data["master"]  # type: ignore[assignment]
-    ga4_df: pd.DataFrame = data["ga4"]  # type: ignore[assignment]
-    ads_df: pd.DataFrame = data["ads"]  # type: ignore[assignment]
-    apps_df: pd.DataFrame = data["apps"]  # type: ignore[assignment]
+    master_df: pd.DataFrame = ctx["master"]  # type: ignore[assignment]
     ref_date = str(summary["reference_date"])
 
     # --- 共通フィルター（① 講座 ・ ② 集計期間：全セクションに連動） ---
@@ -208,29 +247,24 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         rec_end = str(term_row["recruitment_end"])
         eff_rec_end = min(rec_end, ref_date) if rec_start <= ref_date else rec_end
 
-        lp_ga4 = ga4_df[ga4_df["landing_page"] == lp]
-        term_apps_rec = (
-            apps_df[
-                (apps_df["term_id"] == selected_term_id)
-                & (apps_df["course_id"] == course_id)
-                & (apps_df["date"] >= rec_start)
-                & (apps_df["date"] <= eff_rec_end)
-            ]
-            if not apps_df.empty
-            else pd.DataFrame()
+        # インデックス検索で選択 LP・募集回のメタ情報のみ高速取得
+        filter_meta = load_term_filter_meta_cached(
+            str(db_path),
+            course_id=course_id,
+            term_id=selected_term_id,
+            landing_page=lp,
+            rec_start=rec_start,
+            eff_rec_end=eff_rec_end,
         )
-        term_ga4_rec = (
-            lp_ga4[(lp_ga4["date"] >= rec_start) & (lp_ga4["date"] <= eff_rec_end)]
-            if not lp_ga4.empty
-            else pd.DataFrame()
-        )
+        lp_min_date: str | None = filter_meta["lp_min_date"]  # type: ignore[assignment]
+        lp_max_date: str | None = filter_meta["lp_max_date"]  # type: ignore[assignment]
+        lp_channels: list[str] = filter_meta["lp_channels"]  # type: ignore[assignment]
+        common_max: str | None = filter_meta["common_max_date"]  # type: ignore[assignment]
 
         # 初期終了日は、GA4 と申込の両方が揃っている共通最新日に合わせる（電卓検算との一致優先）
         default_end = max(rec_start, eff_rec_end)
-        if not term_apps_rec.empty and not term_ga4_rec.empty:
-            common_max = min(str(term_apps_rec["date"].max()), str(term_ga4_rec["date"].max()))
-            if rec_start <= common_max <= default_end:
-                default_end = common_max
+        if common_max and rec_start <= common_max <= default_end:
+            default_end = common_max
 
         include_out_key = f"include_out_{selected_term_id}"
         include_out_current = bool(st.session_state.get(include_out_key, False))
@@ -238,7 +272,8 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             min_avail, max_avail = _compute_safe_out_of_period_bounds(
                 term_row=term_row,
                 master_df=master_df,
-                lp_ga4=lp_ga4,
+                lp_min_date=lp_min_date,
+                lp_max_date=lp_max_date,
                 eff_rec_end=max(rec_start, eff_rec_end),
             )
         else:
@@ -269,32 +304,64 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
     # セクション A 用カード（③ チャネル絞り込みより上に配置し「動かない」誤認を防ぐ）
     sec_a_container = st.container(border=True, key="card_dash_sec_a")
 
-    # --- ③ 流入チャネル絞り込み（セクション B・C のみに連動） ---
+    # --- ③ 流入チャネル絞り込み ＋ ④ 共通の集計粒度切替（セクション B・C 共通） ---
     available_channels = sorted(
-        set(lp_ga4["channel_group"].unique()).union(set(ALL_KNOWN_CHANNELS))
-        if not lp_ga4.empty
+        set(lp_channels).union(set(ALL_KNOWN_CHANNELS))
+        if lp_channels
         else set(ALL_KNOWN_CHANNELS),
         key=lambda c: ALL_KNOWN_CHANNELS.index(c) if c in ALL_KNOWN_CHANNELS else 999,
     )
     with st.container(border=True, key="card_dash_filter_channel"):
-        selected_channels = st.multiselect(
-            "③ 流入チャネルで絞り込み（下のセクション B・C に連動）",
-            options=available_channels,
-            default=available_channels,
-            key=f"channels_{selected_term_id}",
-        )
+        ch_col, gr_col = st.columns([3, 2])
+        with ch_col:
+            selected_channels = st.multiselect(
+                "③ 流入チャネルで絞り込み（下の変化サマリー・セクション B・C に連動）",
+                options=available_channels,
+                default=available_channels,
+                key=f"channels_{selected_term_id}",
+            )
+        with gr_col:
+            granularity = st.radio(
+                "④ グラフの表示粒度（セクション B・C 共通）",
+                options=list(GRANULARITY_OPTIONS),
+                format_func=lambda g: GRANULARITY_LABELS[g],
+                horizontal=True,
+                index=0,
+                key="dashboard_granularity_radio",
+                help=(
+                    "7 日ローリング合算は単純な日次率の平均ではなく「直近 7 日合計分子 ÷ 直近 7 日合計分母」で算出します"
+                    "（欠損日は両側除外・欠損当日は空白保持）。"
+                ),
+            )
+        gran_caption_slot = st.empty()
 
-    res = analyze_term_dashboard(
-        term_row=term_row,
-        ga4_full_df=ga4_df,
-        ads_full_df=ads_df,
-        apps_full_df=apps_df,
+    res = load_dashboard_analysis_cached(
+        str(db_path),
+        term_id=selected_term_id,
         start_date=start_str,
         end_date=end_str,
-        selected_channels=selected_channels,
+        selected_channels=tuple(selected_channels),
         reference_date=ref_date,
-        master_df=master_df,
     )
+
+    if granularity == GRANULARITY_ROLLING_7D:
+        partial_note = (
+            " ※先頭最大 6 日間は募集開始日以降の累積窓で算出しています。"
+            if res.has_partial_rolling_head
+            else " ※選択期間の開始日前（同募集回内・最大 6 日前）も含めて 7 日窓を算出しています。"
+        )
+        gran_caption_slot.caption(
+            "表示中：**7 日ローリング合算** — CVR・CPA は「直近 7 日合計分子 ÷ 直近 7 日合計分母」（欠損日両側除外・欠損当日は空白保持）、"
+            f"セッション数は共通稼働日基準の直近 7 日 1 日あたり平均で表示しています。{partial_note}"
+        )
+    elif granularity == GRANULARITY_WEEKLY:
+        gran_caption_slot.caption(
+            "表示中：**週次集計（月曜始まり）** — CVR・CPA は週合計分子 ÷ 週合計分母（欠損日両側除外）、セッション数は週合計で表示しています。"
+        )
+    else:
+        gran_caption_slot.caption(
+            "表示中：**日次（詳細）** — 各日の生値を表示しています（分母 0・欠損日は算出不可／欠損としてプロットしません）。"
+        )
 
     period_label = f"{start_str}〜{end_str}"
 
@@ -360,7 +427,6 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             help="計算式: 期間累計 GA4 本申込数 ÷ 期間累計申込システム実数（両データ共通日で照合）。通常 85〜92% 程度になります。",
         )
 
-        # PDF 静止画でもホバーなしで式・欠損・日付ズレ・100%超の前提が伝わる常設キャプション
         notes_a: list[str] = [
             "定義：全体実申込 CVR ＝ 実申込数 ÷ 合計セッション ／ GA4 計測率 ＝ GA4 本申込数 ÷ 実申込数"
         ]
@@ -384,43 +450,148 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             )
         st.caption("  \n".join(notes_a))
 
-        with st.expander(f"🔎 {BADGE_MEASUREMENT_RATE} 週次 GA4 計測率と日次ズレに関する補足", expanded=False):
-            st.caption(
-                "1 日単位では計測タイミングのズレやばらつきにより一時的に GA4 本申込数が申込システム実数を上回る（100% 超）日があります。"
-                "誤読を防ぐため、計測率は両データが存在する共通日のみで週次・期間累計算出しています。"
-            )
-            if not res.overall.weekly_measurement_df.empty:
-                wk_disp = res.overall.weekly_measurement_df.copy()
-                wk_disp["週開始日"] = wk_disp["week_start"]
-                wk_disp["共通日数"] = wk_disp["common_days"].map(lambda v: f"{int(v)} 日")
-                wk_disp["片側欠損日"] = wk_disp["mismatch_days"].map(lambda v: f"{int(v)} 日")
-                wk_disp["申込実数"] = wk_disp["actual_applications"].map(
-                    lambda v: "未取得（—）" if pd.isna(v) else fmt_int(v)
-                )
-                wk_disp["GA4本申込"] = wk_disp["ga4_submit"].map(
-                    lambda v: "未取得（—）" if pd.isna(v) else fmt_int(v)
-                )
-                wk_disp["週次GA4計測率"] = wk_disp["measurement_rate"].map(
-                    lambda v: fmt_pct(v, 1, LABEL_NOT_CALCULABLE)
-                )
-                st.dataframe(
-                    wk_disp[
-                        ["週開始日", "共通日数", "片側欠損日", "申込実数", "GA4本申込", "週次GA4計測率"]
-                    ],
-                    width="stretch",
-                    hide_index=True,
-                )
+        _render_weekly_measurement_expander(res.overall.weekly_measurement_df)
 
-    # セクション B・C はそれぞれ独立した白カードで描画する
+    # =========================================================================
+    # 変化の当たり付け（ミニ診断サマリー：直近 7 日 vs その前 7 日）
+    # =========================================================================
+    with st.container(border=True, key="card_dash_highlights"):
+        _render_change_highlights(res, course_name, start_str, end_str, selected_channels)
+
+    # =========================================================================
+    # セクション B・C（それぞれ独立した白カード ＋ @st.fragment で部分再描画）
+    # =========================================================================
     with st.container(border=True, key="card_dash_sec_b"):
-        _render_section_b(res, course_name, period_label)
+        _render_section_b(res, course_name, period_label, granularity)
 
     with st.container(border=True, key="card_dash_sec_c"):
-        _render_section_c(res, course_name, period_label, selected_channels)
+        _render_section_c_fragment(res, course_name, period_label, selected_channels, granularity)
 
 
-def _render_section_b(res, course_name: str, period_label: str) -> None:
-    """セクション B：流入チャネル別アクセス・3 段階 CVR（すべて GA4 計測値）。"""
+@st.fragment
+def _render_weekly_measurement_expander(weekly_df: pd.DataFrame) -> None:
+    """週次 GA4 計測率テーブルを遅延描画するフラグメント。"""
+    with st.expander(f"🔎 {BADGE_MEASUREMENT_RATE} 週次 GA4 計測率と日次ズレに関する補足", expanded=False):
+        st.caption(
+            "1 日単位では計測タイミングのズレやばらつきにより一時的に GA4 本申込数が申込システム実数を上回る（100% 超）日があります。"
+            "誤読を防ぐため、計測率は両データが存在する共通日のみで週次・期間累計算出しています。"
+        )
+        if weekly_df.empty:
+            st.write("表示対象の週次データがありません。")
+            return
+        if st.checkbox(
+            "週次 GA4 計測率テーブルを表示する",
+            value=False,
+            key="dashboard_show_weekly_measurement_tbl",
+        ):
+            wk_disp = weekly_df.copy()
+            wk_disp["週開始日"] = wk_disp["week_start"]
+            wk_disp["共通日数"] = wk_disp["common_days"].map(lambda v: f"{int(v)} 日")
+            wk_disp["片側欠損日"] = wk_disp["mismatch_days"].map(lambda v: f"{int(v)} 日")
+            wk_disp["申込実数"] = wk_disp["actual_applications"].map(
+                lambda v: "未取得（—）" if pd.isna(v) else fmt_int(v)
+            )
+            wk_disp["GA4本申込"] = wk_disp["ga4_submit"].map(
+                lambda v: "未取得（—）" if pd.isna(v) else fmt_int(v)
+            )
+            wk_disp["週次GA4計測率"] = wk_disp["measurement_rate"].map(
+                lambda v: fmt_pct(v, 1, LABEL_NOT_CALCULABLE)
+            )
+            st.dataframe(
+                wk_disp[
+                    ["週開始日", "共通日数", "片側欠損日", "申込実数", "GA4本申込", "週次GA4計測率"]
+                ],
+                width="stretch",
+                hide_index=True,
+            )
+
+
+def _render_change_highlights(
+    res: DashboardAnalysisResult,
+    course_name: str,
+    start_date: str,
+    end_date: str,
+    selected_channels: list[str] | None = None,
+) -> None:
+    """選択期間内の直近変化から、最初に確認すべき箇所の当たりを付けるミニ診断カード。"""
+    hl = compute_change_highlights(
+        channel_daily_df=res.channel_daily_df,
+        paid_cpa_daily_df=res.paid_cpa_daily_df,
+        start_date=start_date,
+        end_date=end_date,
+        selected_channels=selected_channels,
+    )
+    render_section_header(
+        title=f"変化の当たり付け（{hl.comparison_label}｜{course_name}・選択チャネル基準）",
+        badges=[BADGE_GA4, BADGE_CPA_GA4],
+        note=(
+            f"比較期間：{hl.recent_range} vs {hl.prev_range}。"
+            "すべての率は期間合計分子 ÷ 期間合計分母、CPA は欠損日両側除外で算出しています。"
+        ),
+        box_variant="ga4",
+    )
+    if not hl.available:
+        st.caption(hl.headline_note)
+        return
+
+    h1, h2, h3, h4 = st.columns(4)
+    sess_delta = (
+        f"{hl.sessions_change_pct * 100:+.1f}%"
+        if hl.sessions_change_pct is not None
+        else None
+    )
+    h1.metric(
+        "1日平均セッション",
+        fmt_float(hl.recent_daily_sessions, 1, " /日"),
+        delta=sess_delta,
+        help=f"比較元（{hl.prev_range}）：{fmt_float(hl.prev_daily_sessions, 1, ' /日')}",
+    )
+    h2.metric(
+        "① フォーム遷移率",
+        fmt_pct(hl.recent_form_start_rate, 2, LABEL_NOT_CALCULABLE),
+        delta=fmt_signed_pct_pt(hl.form_start_rate_diff_pt, 1)
+        if hl.form_start_rate_diff_pt is not None
+        else None,
+        help=f"比較元（{hl.prev_range}）：{fmt_pct(hl.prev_form_start_rate, 2, LABEL_NOT_CALCULABLE)}",
+    )
+    h3.metric(
+        "② 申込完了率",
+        fmt_pct(hl.recent_submit_completion_rate, 2, LABEL_NOT_CALCULABLE),
+        delta=fmt_signed_pct_pt(hl.submit_completion_rate_diff_pt, 1)
+        if hl.submit_completion_rate_diff_pt is not None
+        else None,
+        help=f"比較元（{hl.prev_range}）：{fmt_pct(hl.prev_submit_completion_rate, 2, LABEL_NOT_CALCULABLE)}",
+    )
+    cpa_delta = (
+        f"{hl.paid_cpa_diff_jpy:+,.0f}円 ({hl.paid_cpa_change_pct * 100:+.1f}%)"
+        if hl.paid_cpa_diff_jpy is not None and hl.paid_cpa_change_pct is not None
+        else None
+    )
+    h4.metric(
+        "有料全体 主指標 CPA",
+        fmt_jpy(hl.recent_paid_cpa, LABEL_NOT_CALCULABLE),
+        delta=cpa_delta,
+        delta_color="inverse",
+        help=f"比較元（{hl.prev_range}）：{fmt_jpy(hl.prev_paid_cpa, LABEL_NOT_CALCULABLE)}（上昇は悪化・低下は改善）",
+    )
+
+    if hl.headline_note.startswith("注目ポイント："):
+        st.warning(f"🔎 {hl.headline_note}")
+    else:
+        st.caption(f"ℹ️ {hl.headline_note}")
+
+
+def _render_section_b(
+    res: DashboardAnalysisResult,
+    course_name: str,
+    period_label: str,
+    granularity: str,
+) -> None:
+    """セクション B：流入チャネル別アクセス・3 段階 CVR（すべて GA4 計測値）。
+
+    グラフ 1（セッション）とグラフ 2（CVR）を個別の @st.fragment に分離し、
+    片方の操作時にもう片方のグラフを再描画しない設計とする。
+    """
     render_section_header(
         title=f"セクション B：流入チャネル別 アクセス・3 段階 CVR 推移（{course_name}｜{period_label}）",
         badges=[BADGE_GA4],
@@ -434,203 +605,407 @@ def _render_section_b(res, course_name: str, period_label: str) -> None:
 
     if res.channel_daily_df.empty:
         st.warning("選択した条件に該当する GA4 データがありません。チャネルまたは期間を見直してください。")
-    else:
-        # グラフ 1：流入チャネル別セッション数（アクセス数）時系列
-        fig_sess = px.line(
-            res.channel_daily_df,
-            x="date",
-            y="sessions",
-            color="channel_group",
-            color_discrete_map=CHANNEL_COLOR_MAP,
-            markers=False,
-            title=f"流入チャネル別 アクセス数（セッション数）日次推移 {BADGE_GA4}",
-            labels={"date": "日付", "sessions": "セッション数 (LP到達)", "channel_group": "流入チャネル"},
-        )
-        fig_sess.update_traces(connectgaps=False)
-        fig_sess.update_layout(
-            hovermode="x unified",
-            height=340,
-            margin=dict(t=50, b=30, l=40, r=20),
-        )
-        st.plotly_chart(fig_sess, width="stretch")
+        return
 
-        # グラフ 2：3 段階 CVR の切替表示（すべて GA4 計測値・実測 CVR は混載しない）
-        cvr_stage_map = {
-            "① フォーム遷移率（LP→フォーム）": (
-                "form_start_rate",
-                "計算式：フォーム遷移数 ÷ セッション数（LP の訴求力・流入の質）",
+    ch_src_df = (
+        res.rolling_channel_daily_df
+        if granularity == GRANULARITY_ROLLING_7D and not res.rolling_channel_daily_df.empty
+        else res.channel_daily_df
+    )
+    _render_section_b_sessions_fragment(
+        ch_src_df, granularity, res.overall.start_date, res.calendar_gap_dates
+    )
+    _render_section_b_cvr_fragment(
+        ch_src_df, granularity, res.overall.start_date, res.calendar_gap_dates
+    )
+
+    # -------------------------------------------------------------------------
+    # チャネル別期間集計表（常設）＋ 日次詳細テーブル（遅延描画フラグメント）
+    # -------------------------------------------------------------------------
+    st.subheader(f"流入チャネル別 期間集計表 {BADGE_GA4}")
+    ch_tbl = pd.DataFrame(
+        {
+            "流入チャネル": res.channel_summary_df["channel_group"],
+            "セッション": res.channel_summary_df["sessions"].map(fmt_int),
+            "フォーム遷移": res.channel_summary_df["form_start"].map(fmt_int),
+            "本申込": res.channel_summary_df["application_submit"].map(fmt_int),
+            "①フォーム遷移率": res.channel_summary_df["form_start_rate"].map(
+                lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
             ),
-            "② 申込完了率（フォーム→本申込）": (
-                "submit_completion_rate",
-                "計算式：GA4 本申込数 ÷ フォーム遷移数（フォーム画面での離脱・障害検知）",
+            "②申込完了率": res.channel_summary_df["submit_completion_rate"].map(
+                lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
             ),
-            "③ チャネル全体 CVR（LP→本申込）": (
-                "channel_cvr",
-                "計算式：GA4 本申込数 ÷ セッション数（LP 到達から本申込完了までのトータル転換率）",
+            "③全体CVR": res.channel_summary_df["channel_cvr"].map(
+                lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
             ),
+            "広告費": [
+                (LABEL_MISSING if pd.isna(c) and s == LABEL_MISSING else fmt_jpy(c))
+                if is_p
+                else LABEL_NOT_APPLICABLE
+                for c, is_p, s in zip(
+                    res.channel_summary_df["cost_jpy"],
+                    res.channel_summary_df["is_paid"],
+                    res.channel_summary_df["cpa_status"],
+                )
+            ],
+            "主指標 CPA": [
+                _format_cpa_cell(v, s)
+                for v, s in zip(
+                    res.channel_summary_df["cpa_ga4"],
+                    res.channel_summary_df["cpa_status"],
+                )
+            ],
         }
-        selected_cvr_label = st.radio(
-            "表示する CVR の段階を選択（すべて GA4 計測値）",
-            options=list(cvr_stage_map.keys()),
-            horizontal=True,
-            key="dashboard_cvr_stage_radio",
+    )
+    st.dataframe(ch_tbl, width="stretch", hide_index=True)
+
+    _render_channel_daily_expander_fragment(res.channel_daily_df)
+
+    with st.expander("📘 CVR 2 系統の定義・使い分けリファレンス", expanded=False):
+        st.markdown(
+            """
+            | 区分 | 指標名 | 計算式 | データ元 | 役割 |
+            |---|---|---|---|---|
+            | **セクション A** | 全体実申込 CVR `【実測×GA4複合】` | `申込システム実数 ÷ GA4合計セッション` | `applications_daily` ÷ `ga4_daily` | 目標達成・経営判断用の正確な全体効率 |
+            | **セクション B** | ① フォーム遷移率 `【GA4計測値】` | `keyEvents_form_start ÷ sessions` | `ga4_daily` | LP〜申込ボタン押下の効率比較 |
+            | **セクション B** | ② 申込完了率 `【GA4計測値】` | `keyEvents_application_submit ÷ keyEvents_form_start` | `ga4_daily` | フォーム遷移後の離脱・障害切り分け |
+            | **セクション B** | ③ チャネル全体 CVR `【GA4計測値】` | `keyEvents_application_submit ÷ sessions` | `ga4_daily` | チャネル別のトータル効率比較 |
+
+            ※ 期間集計・週次集計・7 日ローリング合算 CVR は日次 CVR の単純平均ではなく、すべて **`対象窓の合計分子 ÷ 対象窓の合計分母`** で算出しています。
+            """
         )
-        cvr_col, cvr_desc = cvr_stage_map[selected_cvr_label]
 
-        opt_c1, opt_c2 = st.columns([2, 2])
-        with opt_c1:
-            hide_unassigned_cvr = st.checkbox(
-                "少量チャネル（Unassigned）をグラフから除外（ノイズ軽減）",
-                value=True,
-                key="dashboard_hide_unassigned_cvr",
-                help="Unassigned は分母が小さく日次 CVR が 0%〜100% に乱高下しやすいため、グラフ上のみ除外します（下の集計表には表示されます）。",
-            )
-        with opt_c2:
-            smooth_cvr_7d = st.checkbox(
-                "7 日移動平均で傾向を表示",
-                value=False,
-                key="dashboard_smooth_cvr_7d",
-            )
 
-        cvr_caption = f"{cvr_desc} ／ ※分母 0・欠損日は算出不可のためプロットしません。"
-        if smooth_cvr_7d:
-            cvr_caption += " ／ ※暦日 7 日移動平均を表示中（欠損・算出不可日は空白のまま維持）。"
-        st.caption(cvr_caption)
+@st.fragment
+def _render_section_b_sessions_fragment(
+    channel_daily_df: pd.DataFrame,
+    granularity: str,
+    display_start_date: str,
+    gap_dates: list[str],
+) -> None:
+    """グラフ 1：流入チャネル別アクセス数（デフォルト：積み上げ面、任意で折れ線切替）。"""
+    sess_mode = st.radio(
+        "アクセス数グラフの表示形式",
+        options=["積み上げ面（全体＋構成比・推奨）", "チャネル別折れ線"],
+        horizontal=True,
+        index=0,
+        key="dashboard_sessions_chart_mode",
+    )
+    sess_series, _, _ = build_channel_series_by_granularity(
+        channel_daily_df,
+        granularity=granularity,
+        hide_unassigned=False,
+        display_start_date=display_start_date,
+        gap_dates=gap_dates,
+    )
+    sess_y_label = (
+        "週次合計セッション数"
+        if granularity == GRANULARITY_WEEKLY
+        else ("1日平均セッション数（7日窓）" if granularity == GRANULARITY_ROLLING_7D else "セッション数 (LP到達)")
+    )
+    sess_title = (
+        f"流入チャネル別 アクセス数（セッション数）推移{_granularity_suffix(granularity, is_sessions=True)} {BADGE_GA4}"
+    )
 
-        cvr_plot_df = res.channel_daily_df.copy()
-        if hide_unassigned_cvr and "Unassigned" in cvr_plot_df["channel_group"].unique():
-            non_unassigned = cvr_plot_df[cvr_plot_df["channel_group"] != "Unassigned"]
-            if not non_unassigned.empty:
-                cvr_plot_df = non_unassigned
-        cvr_plot_df["cvr_pct"] = cvr_plot_df[cvr_col].apply(
-            lambda v: float(v) * 100.0 if pd.notna(v) else float("nan")
-        )
-        if smooth_cvr_7d:
-            cvr_plot_df = _apply_rolling_7d(cvr_plot_df, "channel_group", "cvr_pct")
+    ordered_channels = [
+        ch for ch in ALL_KNOWN_CHANNELS if ch in set(sess_series["channel_group"].unique())
+    ] + [
+        ch for ch in sorted(sess_series["channel_group"].unique()) if ch not in ALL_KNOWN_CHANNELS
+    ]
 
-        fig_cvr = px.line(
-            cvr_plot_df,
-            x="date",
-            y="cvr_pct",
-            color="channel_group",
-            color_discrete_map=CHANNEL_COLOR_MAP,
-            title=f"流入チャネル別 {selected_cvr_label} {BADGE_GA4}"
-            + ("（7日移動平均）" if smooth_cvr_7d else ""),
-            labels={"date": "日付", "cvr_pct": "CVR (%)", "channel_group": "流入チャネル"},
-        )
-        fig_cvr.update_traces(connectgaps=False)
-        fig_cvr.update_layout(
+    if sess_mode.startswith("積み上げ面"):
+        fig_sess = go.Figure()
+        for ch in ordered_channels:
+            sub = sess_series[sess_series["channel_group"] == ch].sort_values("date")
+            color = CHANNEL_COLOR_MAP.get(ch, "#64748b")
+            # 欠損日（NaN）の前後で連続区間へ分割し、積み上げ面が欠損日をまたがないように描画する
+            segments = _split_contiguous_valid_segments(sub, "sessions")
+            for seg_idx, seg in enumerate(segments):
+                seg_mode = "lines+markers" if len(seg) == 1 else "lines"
+                fig_sess.add_trace(
+                    go.Scatter(
+                        x=seg["date"],
+                        y=seg["sessions"],
+                        mode=seg_mode,
+                        name=ch,
+                        legendgroup=ch,
+                        showlegend=(seg_idx == 0),
+                        stackgroup=f"seg_{seg_idx}",
+                        line=dict(width=0.8, color=color),
+                        fillcolor=color,
+                        connectgaps=False,
+                        hovertemplate=f"{ch}: %{{y:,.1f}}<extra></extra>"
+                        if granularity == GRANULARITY_ROLLING_7D
+                        else f"{ch}: %{{y:,.0f}}<extra></extra>",
+                    )
+                )
+        fig_sess.update_layout(
+            title=dict(text=sess_title, x=0.0, xanchor="left"),
+            xaxis_title="週開始日" if granularity == GRANULARITY_WEEKLY else None,
+            yaxis_title=sess_y_label,
             hovermode="x unified",
-            height=350,
-            margin=dict(t=50, b=30, l=40, r=20),
+            height=380,
+            margin=dict(t=55, b=85, l=45, r=20),
+            legend=dict(
+                orientation="h",
+                yanchor="top",
+                y=-0.26 if granularity == GRANULARITY_WEEKLY else -0.18,
+                xanchor="center",
+                x=0.5,
+                title_text="",
+            ),
         )
-        st.plotly_chart(fig_cvr, width="stretch")
-
-        # チャネル別期間集計表（見出しに出所バッジがあるため列名は簡潔化）
-        st.subheader(f"流入チャネル別 期間集計表 {BADGE_GA4}")
-        ch_tbl = pd.DataFrame(
-            {
-                "流入チャネル": res.channel_summary_df["channel_group"],
-                "セッション": res.channel_summary_df["sessions"].map(fmt_int),
-                "フォーム遷移": res.channel_summary_df["form_start"].map(fmt_int),
-                "本申込": res.channel_summary_df["application_submit"].map(fmt_int),
-                "①フォーム遷移率": res.channel_summary_df["form_start_rate"].map(
-                    lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
-                ),
-                "②申込完了率": res.channel_summary_df["submit_completion_rate"].map(
-                    lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
-                ),
-                "③全体CVR": res.channel_summary_df["channel_cvr"].map(
-                    lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
-                ),
-                "広告費": [
-                    (LABEL_MISSING if pd.isna(c) and s == LABEL_MISSING else fmt_jpy(c))
-                    if is_p
-                    else LABEL_NOT_APPLICABLE
-                    for c, is_p, s in zip(
-                        res.channel_summary_df["cost_jpy"],
-                        res.channel_summary_df["is_paid"],
-                        res.channel_summary_df["cpa_status"],
-                    )
-                ],
-                "主指標 CPA": [
-                    _format_cpa_cell(v, s)
-                    for v, s in zip(
-                        res.channel_summary_df["cpa_ga4"],
-                        res.channel_summary_df["cpa_status"],
-                    )
-                ],
-            }
+    else:
+        fig_sess = go.Figure()
+        for ch in ordered_channels:
+            sub = sess_series[sess_series["channel_group"] == ch].sort_values("date")
+            need_markers = (granularity == GRANULARITY_WEEKLY) or _has_isolated_valid_point(sub["sessions"])
+            fig_sess.add_trace(
+                go.Scatter(
+                    x=sub["date"],
+                    y=sub["sessions"],
+                    mode="lines+markers" if need_markers else "lines",
+                    name=ch,
+                    line=dict(color=CHANNEL_COLOR_MAP.get(ch, "#64748b"), width=2.0),
+                    connectgaps=False,
+                    hovertemplate=f"{ch}: %{{y:,.1f}}<extra></extra>"
+                    if granularity == GRANULARITY_ROLLING_7D
+                    else f"{ch}: %{{y:,.0f}}<extra></extra>",
+                )
+            )
+        fig_sess.update_layout(
+            title=dict(text=sess_title, x=0.0, xanchor="left"),
+            xaxis_title="週開始日" if granularity == GRANULARITY_WEEKLY else None,
+            yaxis_title=sess_y_label,
+            hovermode="x unified",
+            height=380,
+            margin=dict(t=55, b=85, l=45, r=20),
+            legend=dict(
+                orientation="h",
+                yanchor="top",
+                y=-0.26 if granularity == GRANULARITY_WEEKLY else -0.18,
+                xanchor="center",
+                x=0.5,
+                title_text="",
+            ),
         )
-        st.dataframe(ch_tbl, width="stretch", hide_index=True)
+    st.plotly_chart(fig_sess, width="stretch", config={"displaylogo": False})
 
-        with st.expander("📋 チャネル別 日次詳細テーブル（GA4）を開く", expanded=False):
+
+@st.fragment
+def _render_section_b_cvr_fragment(
+    channel_daily_df: pd.DataFrame,
+    granularity: str,
+    display_start_date: str,
+    gap_dates: list[str],
+) -> None:
+    """グラフ 2：3 段階 CVR 推移（選択チャネル合計太線 ＋ 期間平均点線 ＋ 個別チャネル補助線）。"""
+    cvr_stage_map = {
+        "① フォーム遷移率（LP→フォーム）": (
+            "form_start_rate",
+            "計算式：フォーム遷移数 ÷ セッション数（LP の訴求力・流入の質）",
+        ),
+        "② 申込完了率（フォーム→本申込）": (
+            "submit_completion_rate",
+            "計算式：GA4 本申込数 ÷ フォーム遷移数（フォーム画面での離脱・障害検知）",
+        ),
+        "③ チャネル全体 CVR（LP→本申込）": (
+            "channel_cvr",
+            "計算式：GA4 本申込数 ÷ セッション数（LP 到達から本申込完了までのトータル転換率）",
+        ),
+    }
+    selected_cvr_label = st.radio(
+        "表示する CVR の段階を選択（すべて GA4 計測値）",
+        options=list(cvr_stage_map.keys()),
+        horizontal=True,
+        key="dashboard_cvr_stage_radio",
+    )
+    cvr_col, cvr_desc = cvr_stage_map[selected_cvr_label]
+
+    opt_c1, opt_c2 = st.columns([2, 2])
+    with opt_c1:
+        hide_unassigned_cvr = st.checkbox(
+            "少量チャネル（Unassigned）をグラフから除外（ノイズ軽減）",
+            value=True,
+            key="dashboard_hide_unassigned_cvr",
+            help="Unassigned は分母が小さく日次 CVR が 0%〜100% に乱高下しやすいため、グラフ上のみ除外します（下の集計表には表示されます）。",
+        )
+    with opt_c2:
+        show_individual_cvr = st.checkbox(
+            "個別チャネル線を背景に重ねて表示",
+            value=True,
+            key="dashboard_show_individual_cvr",
+            help="OFF にすると選択チャネル合計（太線）と期間平均点線のみ表示し、全体の異常変化に集中できます。",
+        )
+
+    cvr_series, cvr_total, cvr_period_avg = build_channel_series_by_granularity(
+        channel_daily_df,
+        granularity=granularity,
+        hide_unassigned=hide_unassigned_cvr,
+        display_start_date=display_start_date,
+        gap_dates=gap_dates,
+    )
+
+    avg_val = cvr_period_avg.get(cvr_col)
+    avg_txt = f" ／ 選択チャネル合計の期間平均：**{avg_val * 100:.2f}%**" if avg_val is not None else ""
+    st.caption(
+        f"{cvr_desc}{avg_txt} ／ ※太線（濃紺）が選択チャネル合計、点線が期間平均です。分母 0・欠損日はプロットしません。"
+    )
+
+    fig_cvr = go.Figure()
+    n_ind_channels = int(cvr_series["channel_group"].nunique()) if not cvr_series.empty else 0
+    # 1〜3 チャネルに絞り込んだ深掘り時は個別線を濃く太くし、4 本以上は薄めの補助線にしてノイズを抑制
+    ind_width = 2.2 if n_ind_channels <= 3 else 1.3
+    ind_opacity = 0.85 if n_ind_channels <= 3 else 0.40
+
+    if show_individual_cvr and not cvr_series.empty:
+        ind_channels = [
+            ch for ch in ALL_KNOWN_CHANNELS if ch in set(cvr_series["channel_group"].unique())
+        ] + [
+            ch for ch in sorted(cvr_series["channel_group"].unique()) if ch not in ALL_KNOWN_CHANNELS
+        ]
+        for ch in ind_channels:
+            sub = cvr_series[cvr_series["channel_group"] == ch].sort_values("date")
+            y_pct = pd.to_numeric(sub[cvr_col], errors="coerce") * 100.0
+            ind_mode = (
+                "lines+markers"
+                if (granularity == GRANULARITY_WEEKLY or _has_isolated_valid_point(y_pct))
+                else "lines"
+            )
+            fig_cvr.add_trace(
+                go.Scatter(
+                    x=sub["date"],
+                    y=y_pct,
+                    mode=ind_mode,
+                    name=ch,
+                    opacity=ind_opacity,
+                    line=dict(color=CHANNEL_COLOR_MAP.get(ch, "#64748b"), width=ind_width),
+                    connectgaps=False,
+                    hovertemplate=f"{ch}: %{{y:.1f}}%<extra></extra>",
+                )
+            )
+
+    # 主役：選択チャネル合計（太線・濃紺）
+    if not cvr_total.empty:
+        tot_y_pct = pd.to_numeric(cvr_total[cvr_col], errors="coerce") * 100.0
+        tot_mode = (
+            "lines+markers"
+            if (granularity == GRANULARITY_WEEKLY or _has_isolated_valid_point(tot_y_pct))
+            else "lines"
+        )
+        fig_cvr.add_trace(
+            go.Scatter(
+                x=cvr_total["date"],
+                y=tot_y_pct,
+                mode=tot_mode,
+                name="選択チャネル合計（全体）",
+                line=dict(color="#0f172a", width=3.5),
+                connectgaps=False,
+                hovertemplate="選択チャネル合計: %{y:.1f}%<extra></extra>",
+            )
+        )
+
+    # 基準線：期間平均の水平点線（背景付きラベルで折れ線との重なり時も可読性を確保）
+    if avg_val is not None:
+        avg_pct = avg_val * 100.0
+        fig_cvr.add_hline(
+            y=avg_pct,
+            line_dash="dot",
+            line_color="#475569",
+            line_width=1.5,
+            annotation_text=f"期間平均 {avg_pct:.1f}%",
+            annotation_position="top left",
+            annotation_font_color="#334155",
+            annotation_font_size=11,
+            annotation_bgcolor="rgba(255, 255, 255, 0.85)",
+        )
+
+    fig_cvr.update_layout(
+        title=dict(
+            text=f"流入チャネル別 {selected_cvr_label}{_granularity_suffix(granularity)} {BADGE_GA4}",
+            x=0.0,
+            xanchor="left",
+        ),
+        xaxis_title="週開始日" if granularity == GRANULARITY_WEEKLY else None,
+        yaxis_title="CVR (%)",
+        hovermode="x unified",
+        height=400,
+        margin=dict(t=55, b=90, l=45, r=20),
+        legend=dict(
+            orientation="h",
+            yanchor="top",
+            y=-0.26 if granularity == GRANULARITY_WEEKLY else -0.18,
+            xanchor="center",
+            x=0.5,
+            title_text="",
+        ),
+    )
+    st.plotly_chart(fig_cvr, width="stretch", config={"displaylogo": False})
+
+
+@st.fragment
+def _render_channel_daily_expander_fragment(channel_daily_df: pd.DataFrame) -> None:
+    """チャネル別日次詳細テーブルを遅延描画するフラグメント。"""
+    with st.expander("📋 チャネル別 日次詳細テーブル（GA4）を開く", expanded=False):
+        if st.checkbox(
+            f"チャネル別 日次詳細テーブル（{len(channel_daily_df):,} 行）を表示する",
+            value=False,
+            key="dashboard_show_channel_daily_tbl",
+        ):
             d_tbl = pd.DataFrame(
                 {
-                    "日付": res.channel_daily_df["date"],
-                    "流入チャネル": res.channel_daily_df["channel_group"],
+                    "日付": channel_daily_df["date"],
+                    "流入チャネル": channel_daily_df["channel_group"],
                     "セッション": [
                         LABEL_MISSING if m else fmt_int(v)
                         for v, m in zip(
-                            res.channel_daily_df["sessions"],
-                            res.channel_daily_df["is_ga4_missing"],
+                            channel_daily_df["sessions"],
+                            channel_daily_df["is_ga4_missing"],
                         )
                     ],
                     "フォーム遷移": [
                         LABEL_MISSING if m else fmt_int(v)
                         for v, m in zip(
-                            res.channel_daily_df["form_start"],
-                            res.channel_daily_df["is_ga4_missing"],
+                            channel_daily_df["form_start"],
+                            channel_daily_df["is_ga4_missing"],
                         )
                     ],
                     "GA4本申込": [
                         LABEL_MISSING if m else fmt_int(v)
                         for v, m in zip(
-                            res.channel_daily_df["application_submit"],
-                            res.channel_daily_df["is_ga4_missing"],
+                            channel_daily_df["application_submit"],
+                            channel_daily_df["is_ga4_missing"],
                         )
                     ],
-                    "①フォーム遷移率": res.channel_daily_df["form_start_rate"].map(
+                    "①フォーム遷移率": channel_daily_df["form_start_rate"].map(
                         lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
                     ),
-                    "②申込完了率": res.channel_daily_df["submit_completion_rate"].map(
+                    "②申込完了率": channel_daily_df["submit_completion_rate"].map(
                         lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
                     ),
-                    "③全体CVR": res.channel_daily_df["channel_cvr"].map(
+                    "③全体CVR": channel_daily_df["channel_cvr"].map(
                         lambda v: fmt_pct(v, 2, LABEL_NOT_CALCULABLE)
                     ),
                 }
             )
             st.dataframe(d_tbl, width="stretch", hide_index=True)
 
-        with st.expander("📘 CVR 2 系統の定義・使い分けリファレンス", expanded=False):
-            st.markdown(
-                """
-                | 区分 | 指標名 | 計算式 | データ元 | 役割 |
-                |---|---|---|---|---|
-                | **セクション A** | 全体実申込 CVR `【実測×GA4複合】` | `申込システム実数 ÷ GA4合計セッション` | `applications_daily` ÷ `ga4_daily` | 目標達成・経営判断用の正確な全体効率 |
-                | **セクション B** | ① フォーム遷移率 `【GA4計測値】` | `keyEvents_form_start ÷ sessions` | `ga4_daily` | LP〜申込ボタン押下の効率比較 |
-                | **セクション B** | ② 申込完了率 `【GA4計測値】` | `keyEvents_application_submit ÷ keyEvents_form_start` | `ga4_daily` | フォーム遷移後の離脱・障害切り分け |
-                | **セクション B** | ③ チャネル全体 CVR `【GA4計測値】` | `keyEvents_application_submit ÷ sessions` | `ga4_daily` | チャネル別のトータル効率比較 |
 
-                ※ 期間集計 CVR は日次 CVR の単純平均ではなく、すべて **`期間合計分子 ÷ 期間合計分母`** で算出しています。
-                """
-            )
-
-
-def _render_section_c(
-    res,
+@st.fragment
+def _render_section_c_fragment(
+    res: DashboardAnalysisResult,
     course_name: str,
     period_label: str,
     selected_channels: list[str] | None,
+    granularity: str,
 ) -> None:
-    """セクション C：広告 CPA 分析（主指標：チャネル別 ／ 補助指標：媒体別）。"""
+    """セクション C：広告 CPA 分析（主指標：チャネル別 ／ 補助指標：媒体別・部分再描画）。"""
     render_section_header(
         title=f"セクション C：広告 CPA（1 件あたり獲得単価）分析（{course_name}｜{period_label}）",
         badges=[BADGE_CPA_GA4, BADGE_CPA_PLATFORM],
         note=(
             "広告費がかからない自然流入チャネル（Organic Search / Organic Social / Direct / Referral / Unassigned）では "
-            "CPA を算出せず「対象外（—）」とします。主指標（GA4 本申込ベース）と補助指標（媒体申告 CV ベース）をタブで分離表示しています（どちらも上のチャネル絞込に連動）。"
+            "CPA を算出せず「対象外（—）」とします。主指標（GA4 本申込ベース）と補助指標（媒体申告 CV ベース）をタブで分離表示しています（どちらも上のチャネル絞込・表示粒度に連動）。"
         ),
         box_variant="cpa",
     )
@@ -644,13 +1019,13 @@ def _render_section_c(
     if visible_missing_ad_dates:
         st.warning(
             f"⚠️ **広告実績データの欠損日を検知しました**（対象日：`{', '.join(visible_missing_ad_dates)}`）。  \n"
-            "ルールに従い 0 補完は行わず、日次グラフ・表では **「欠損（—）」** と表示し、"
-            "期間合計 CPA は **欠損日の広告費（分子）と GA4 本申込数（分母）の両方を除外** して集計しています。"
+            "ルールに従い 0 補完は行わず、日次・7日ローリングでは欠損日を **「欠損（—）／空白」** とし、"
+            "期間集計・週次・7日ローリング合算 CPA は **欠損日の広告費（分子）と GA4 本申込数（分母）の両方を除外** して算出しています。"
         )
     if ga4_missing_dates_in_paid:
         st.warning(
             f"⚠️ **GA4 データの欠損日を検知しました**（対象日：`{', '.join(ga4_missing_dates_in_paid)}`）。  \n"
-            "広告費は記録されていますが同日の GA4 データが欠損しているため、期間 CPA の算出からは両側除外しています。"
+            "広告費は記録されていますが同日の GA4 データが欠損しているため、期間・ローリング CPA の算出からは両側除外しています。"
         )
 
     tab_main, tab_sub = st.tabs(
@@ -668,47 +1043,86 @@ def _render_section_c(
         if res.paid_cpa_daily_df.empty:
             st.info("選択中のチャネルまたは期間に有料広告チャネル（Paid Search / Paid Social）のデータがありません。")
         else:
-            has_valid_main_cpa = bool(res.paid_cpa_daily_df["cpa_ga4"].notna().any())
+            paid_src_df = (
+                res.rolling_paid_cpa_daily_df
+                if granularity == GRANULARITY_ROLLING_7D and not res.rolling_paid_cpa_daily_df.empty
+                else res.paid_cpa_daily_df
+            )
+            cpa_main_plot, _, period_avg_main = build_paid_cpa_series_by_granularity(
+                paid_src_df,
+                granularity=granularity,
+                display_start_date=res.overall.start_date,
+                gap_dates=res.calendar_gap_dates,
+            )
+            has_valid_main_cpa = bool(cpa_main_plot["cpa_ga4"].notna().any())
             if not has_valid_main_cpa:
                 st.info(
-                    "選択期間は広告データ欠損（または GA4 本申込 0 件）のため、日次 CPA グラフを表示できません。"
+                    "選択期間は広告データ欠損（または GA4 本申込 0 件）のため、CPA 推移グラフを表示できません。"
                 )
             else:
-                smooth_cpa_main = st.checkbox(
-                    "7 日移動平均で傾向を表示（主指標 CPA）",
-                    value=False,
-                    key="dashboard_smooth_cpa_main",
+                fig_cpa_main = go.Figure()
+                for ch, grp in cpa_main_plot.groupby("channel_group", sort=True):
+                    sub = grp.sort_values("date")
+                    need_markers = (granularity != GRANULARITY_ROLLING_7D) or _has_isolated_valid_point(sub["cpa_ga4"])
+                    fig_cpa_main.add_trace(
+                        go.Scatter(
+                            x=sub["date"],
+                            y=sub["cpa_ga4"],
+                            mode="lines+markers" if need_markers else "lines",
+                            name=str(ch),
+                            line=dict(color=CHANNEL_COLOR_MAP.get(str(ch), "#64748b"), width=2.5),
+                            connectgaps=False,
+                            hovertemplate=f"{ch}: ¥%{{y:,.0f}}<extra></extra>",
+                        )
+                    )
+                if period_avg_main is not None:
+                    fig_cpa_main.add_hline(
+                        y=period_avg_main,
+                        line_dash="dot",
+                        line_color="#475569",
+                        line_width=1.5,
+                        annotation_text=f"有料全体 期間平均 {fmt_jpy(period_avg_main)}",
+                        annotation_position="top right",
+                        annotation_font_color="#334155",
+                        annotation_font_size=11,
+                        annotation_bgcolor="rgba(255, 255, 255, 0.85)",
+                    )
+                marker_dates = sorted(
+                    set(visible_missing_ad_dates)
+                    | set(ga4_missing_dates_in_paid)
+                    | set(res.calendar_gap_dates)
                 )
-                cpa_main_plot = res.paid_cpa_daily_df.copy()
-                if smooth_cpa_main:
-                    cpa_main_plot = _apply_rolling_7d(cpa_main_plot, "channel_group", "cpa_ga4")
-                fig_cpa_main = px.line(
-                    cpa_main_plot,
-                    x="date",
-                    y="cpa_ga4",
-                    color="channel_group",
-                    color_discrete_map=CHANNEL_COLOR_MAP,
-                    markers=not smooth_cpa_main,
-                    title=f"有料チャネル別 日次 CPA 推移 {BADGE_CPA_GA4}"
-                    + ("（7日移動平均）" if smooth_cpa_main else ""),
-                    labels={"date": "日付", "cpa_ga4": "CPA (円)", "channel_group": "有料チャネル"},
-                )
-                fig_cpa_main.update_traces(connectgaps=False)
-                marker_dates = sorted(set(visible_missing_ad_dates) | set(ga4_missing_dates_in_paid))
-                if marker_dates:
+                if marker_dates and granularity != GRANULARITY_WEEKLY:
                     _add_missing_date_markers(fig_cpa_main, marker_dates)
                 fig_cpa_main.update_layout(
+                    title=dict(
+                        text=f"有料チャネル別 CPA 推移{_granularity_suffix(granularity)} {BADGE_CPA_GA4}",
+                        x=0.0,
+                        xanchor="left",
+                    ),
+                    xaxis_title="週開始日" if granularity == GRANULARITY_WEEKLY else None,
+                    yaxis_title="CPA (円)",
                     hovermode="x unified",
-                    height=340,
-                    margin=dict(t=50, b=30, l=40, r=20),
+                    height=375,
+                    margin=dict(t=55, b=80, l=45, r=20),
+                    legend=dict(
+                        orientation="h",
+                        yanchor="top",
+                        y=-0.26 if granularity == GRANULARITY_WEEKLY else -0.18,
+                        xanchor="center",
+                        x=0.5,
+                        title_text="",
+                    ),
                 )
-                st.plotly_chart(fig_cpa_main, width="stretch")
+                st.plotly_chart(fig_cpa_main, width="stretch", config={"displaylogo": False})
 
             paid_sum_tbl = pd.DataFrame(
                 {
                     "有料チャネル": res.paid_cpa_summary_df["channel_group"],
                     "広告費合計（欠損日除外後）": res.paid_cpa_summary_df["cost_jpy"].map(fmt_jpy),
-                    "GA4本申込（欠損日除外後）": res.paid_cpa_summary_df["cpa_denominator_ga4_submit"].map(fmt_int),
+                    "GA4本申込（欠損日除外後）": res.paid_cpa_summary_df[
+                        "cpa_denominator_ga4_submit"
+                    ].map(fmt_int),
                     "除外した欠損日数": res.paid_cpa_summary_df["excluded_missing_days"].map(
                         lambda v: f"{int(v)} 日"
                     ),
@@ -724,34 +1138,39 @@ def _render_section_c(
             st.dataframe(paid_sum_tbl, width="stretch", hide_index=True)
 
             with st.expander("📋 有料チャネル別 日次 CPA テーブルを開く", expanded=False):
-                paid_d_tbl = pd.DataFrame(
-                    {
-                        "日付": res.paid_cpa_daily_df["date"],
-                        "有料チャネル": res.paid_cpa_daily_df["channel_group"],
-                        "広告費": [
-                            LABEL_MISSING if m else fmt_jpy(c)
-                            for c, m in zip(
-                                res.paid_cpa_daily_df["cost_jpy"],
-                                res.paid_cpa_daily_df["is_ad_missing"],
-                            )
-                        ],
-                        "GA4本申込": [
-                            LABEL_MISSING if gm else fmt_int(v)
-                            for v, gm in zip(
-                                res.paid_cpa_daily_df["application_submit"],
-                                res.paid_cpa_daily_df["is_ga4_missing"],
-                            )
-                        ],
-                        "日次 CPA": [
-                            _format_cpa_cell(v, s)
-                            for v, s in zip(
-                                res.paid_cpa_daily_df["cpa_ga4"],
-                                res.paid_cpa_daily_df["cpa_status"],
-                            )
-                        ],
-                    }
-                )
-                st.dataframe(paid_d_tbl, width="stretch", hide_index=True)
+                if st.checkbox(
+                    f"有料チャネル別 日次 CPA テーブル（{len(res.paid_cpa_daily_df):,} 行）を表示する",
+                    value=False,
+                    key="dashboard_show_paid_cpa_daily_tbl",
+                ):
+                    paid_d_tbl = pd.DataFrame(
+                        {
+                            "日付": res.paid_cpa_daily_df["date"],
+                            "有料チャネル": res.paid_cpa_daily_df["channel_group"],
+                            "広告費": [
+                                LABEL_MISSING if m else fmt_jpy(c)
+                                for c, m in zip(
+                                    res.paid_cpa_daily_df["cost_jpy"],
+                                    res.paid_cpa_daily_df["is_ad_missing"],
+                                )
+                            ],
+                            "GA4本申込": [
+                                LABEL_MISSING if gm else fmt_int(v)
+                                for v, gm in zip(
+                                    res.paid_cpa_daily_df["application_submit"],
+                                    res.paid_cpa_daily_df["is_ga4_missing"],
+                                )
+                            ],
+                            "日次 CPA": [
+                                _format_cpa_cell(v, s)
+                                for v, s in zip(
+                                    res.paid_cpa_daily_df["cpa_ga4"],
+                                    res.paid_cpa_daily_df["cpa_status"],
+                                )
+                            ],
+                        }
+                    )
+                    st.dataframe(paid_d_tbl, width="stretch", hide_index=True)
 
     with tab_sub:
         st.caption(
@@ -762,40 +1181,76 @@ def _render_section_c(
         if res.platform_daily_df.empty:
             st.info("選択中のチャネルまたは期間に広告媒体データがありません。")
         else:
-            has_valid_sub_cpa = bool(res.platform_daily_df["cpa_platform"].notna().any())
+            plat_src_df = (
+                res.rolling_platform_daily_df
+                if granularity == GRANULARITY_ROLLING_7D and not res.rolling_platform_daily_df.empty
+                else res.platform_daily_df
+            )
+            cpa_sub_plot, _, period_avg_sub = build_platform_cpa_series_by_granularity(
+                plat_src_df,
+                granularity=granularity,
+                display_start_date=res.overall.start_date,
+                gap_dates=res.calendar_gap_dates,
+            )
+            has_valid_sub_cpa = bool(cpa_sub_plot["cpa_platform"].notna().any())
             if not has_valid_sub_cpa:
                 st.info(
-                    "選択期間は広告データ欠損（または媒体申告 CV 0 件）のため、日次 媒体 CPA グラフを表示できません。"
+                    "選択期間は広告データ欠損（または媒体申告 CV 0 件）のため、媒体 CPA 推移グラフを表示できません。"
                 )
             else:
-                smooth_cpa_sub = st.checkbox(
-                    "7 日移動平均で傾向を表示（媒体別 CPA）",
-                    value=False,
-                    key="dashboard_smooth_cpa_sub",
+                fig_cpa_sub = go.Figure()
+                for plat, grp in cpa_sub_plot.groupby("platform", sort=True):
+                    sub = grp.sort_values("date")
+                    need_markers = (granularity != GRANULARITY_ROLLING_7D) or _has_isolated_valid_point(sub["cpa_platform"])
+                    fig_cpa_sub.add_trace(
+                        go.Scatter(
+                            x=sub["date"],
+                            y=sub["cpa_platform"],
+                            mode="lines+markers" if need_markers else "lines",
+                            name=str(plat),
+                            line=dict(color=PLATFORM_COLOR_MAP.get(str(plat), "#64748b"), width=2.5),
+                            connectgaps=False,
+                            hovertemplate=f"{plat}: ¥%{{y:,.0f}}<extra></extra>",
+                        )
+                    )
+                if period_avg_sub is not None:
+                    fig_cpa_sub.add_hline(
+                        y=period_avg_sub,
+                        line_dash="dot",
+                        line_color="#475569",
+                        line_width=1.5,
+                        annotation_text=f"全媒体 期間平均 {fmt_jpy(period_avg_sub)}",
+                        annotation_position="top right",
+                        annotation_font_color="#334155",
+                        annotation_font_size=11,
+                        annotation_bgcolor="rgba(255, 255, 255, 0.85)",
+                    )
+                sub_marker_dates = sorted(
+                    set(visible_missing_ad_dates) | set(res.calendar_gap_dates)
                 )
-                cpa_sub_plot = res.platform_daily_df.copy()
-                if smooth_cpa_sub:
-                    cpa_sub_plot = _apply_rolling_7d(cpa_sub_plot, "platform", "cpa_platform")
-                fig_cpa_sub = px.line(
-                    cpa_sub_plot,
-                    x="date",
-                    y="cpa_platform",
-                    color="platform",
-                    color_discrete_map=PLATFORM_COLOR_MAP,
-                    markers=not smooth_cpa_sub,
-                    title=f"広告媒体別 日次 CPA 推移 {BADGE_CPA_PLATFORM}"
-                    + ("（7日移動平均）" if smooth_cpa_sub else ""),
-                    labels={"date": "日付", "cpa_platform": "媒体 CPA (円)", "platform": "広告媒体"},
-                )
-                fig_cpa_sub.update_traces(connectgaps=False)
-                if visible_missing_ad_dates:
-                    _add_missing_date_markers(fig_cpa_sub, visible_missing_ad_dates)
+                if sub_marker_dates and granularity != GRANULARITY_WEEKLY:
+                    _add_missing_date_markers(fig_cpa_sub, sub_marker_dates)
                 fig_cpa_sub.update_layout(
+                    title=dict(
+                        text=f"広告媒体別 CPA 推移{_granularity_suffix(granularity)} {BADGE_CPA_PLATFORM}",
+                        x=0.0,
+                        xanchor="left",
+                    ),
+                    xaxis_title="週開始日" if granularity == GRANULARITY_WEEKLY else None,
+                    yaxis_title="媒体 CPA (円)",
                     hovermode="x unified",
-                    height=340,
-                    margin=dict(t=50, b=30, l=40, r=20),
+                    height=375,
+                    margin=dict(t=55, b=80, l=45, r=20),
+                    legend=dict(
+                        orientation="h",
+                        yanchor="top",
+                        y=-0.26 if granularity == GRANULARITY_WEEKLY else -0.18,
+                        xanchor="center",
+                        x=0.5,
+                        title_text="",
+                    ),
                 )
-                st.plotly_chart(fig_cpa_sub, width="stretch")
+                st.plotly_chart(fig_cpa_sub, width="stretch", config={"displaylogo": False})
 
             plat_sum_tbl = pd.DataFrame(
                 {
@@ -829,38 +1284,43 @@ def _render_section_c(
             st.dataframe(plat_sum_tbl, width="stretch", hide_index=True)
 
             with st.expander("📋 広告媒体別 日次詳細テーブルを開く", expanded=False):
-                plat_d_tbl = pd.DataFrame(
-                    {
-                        "日付": res.platform_daily_df["date"],
-                        "広告媒体": res.platform_daily_df["platform"],
-                        "広告費": [
-                            LABEL_MISSING if m else fmt_jpy(c)
-                            for c, m in zip(
-                                res.platform_daily_df["cost_jpy"],
-                                res.platform_daily_df["is_ad_missing"],
-                            )
-                        ],
-                        "クリック数": [
-                            LABEL_MISSING if m else fmt_int(c)
-                            for c, m in zip(
-                                res.platform_daily_df["clicks"],
-                                res.platform_daily_df["is_ad_missing"],
-                            )
-                        ],
-                        "媒体申告CV": [
-                            LABEL_MISSING if m else fmt_int(cv)
-                            for cv, m in zip(
-                                res.platform_daily_df["platform_conversions"],
-                                res.platform_daily_df["is_ad_missing"],
-                            )
-                        ],
-                        "日次 媒体CPA": [
-                            _format_cpa_cell(v, s)
-                            for v, s in zip(
-                                res.platform_daily_df["cpa_platform"],
-                                res.platform_daily_df["cpa_status"],
-                            )
-                        ],
-                    }
-                )
-                st.dataframe(plat_d_tbl, width="stretch", hide_index=True)
+                if st.checkbox(
+                    f"広告媒体別 日次詳細テーブル（{len(res.platform_daily_df):,} 行）を表示する",
+                    value=False,
+                    key="dashboard_show_platform_daily_tbl",
+                ):
+                    plat_d_tbl = pd.DataFrame(
+                        {
+                            "日付": res.platform_daily_df["date"],
+                            "広告媒体": res.platform_daily_df["platform"],
+                            "広告費": [
+                                LABEL_MISSING if m else fmt_jpy(c)
+                                for c, m in zip(
+                                    res.platform_daily_df["cost_jpy"],
+                                    res.platform_daily_df["is_ad_missing"],
+                                )
+                            ],
+                            "クリック数": [
+                                LABEL_MISSING if m else fmt_int(c)
+                                for c, m in zip(
+                                    res.platform_daily_df["clicks"],
+                                    res.platform_daily_df["is_ad_missing"],
+                                )
+                            ],
+                            "媒体申告CV": [
+                                LABEL_MISSING if m else fmt_int(cv)
+                                for cv, m in zip(
+                                    res.platform_daily_df["platform_conversions"],
+                                    res.platform_daily_df["is_ad_missing"],
+                                )
+                            ],
+                            "日次 媒体CPA": [
+                                _format_cpa_cell(v, s)
+                                for v, s in zip(
+                                    res.platform_daily_df["cpa_platform"],
+                                    res.platform_daily_df["cpa_status"],
+                                )
+                            ],
+                        }
+                    )
+                    st.dataframe(plat_d_tbl, width="stretch", hide_index=True)

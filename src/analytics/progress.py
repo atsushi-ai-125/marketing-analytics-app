@@ -111,10 +111,78 @@ def _filter_by_course_term(df: pd.DataFrame, course_id: str, term_id: str) -> pd
     return df[mask]
 
 
+def _index_apps_by_key(
+    apps_df: pd.DataFrame,
+) -> tuple[dict[tuple[str, str] | str, list[tuple[str, int]]], bool]:
+    """apps_df を 1 パス走査して (course_id, term_id) -> [(date, applications)] 辞書へ変換する。"""
+    has_cid = "course_id" in apps_df.columns
+    indexed: dict[tuple[str, str] | str, list[tuple[str, int]]] = {}
+    if apps_df.empty:
+        return indexed, has_cid
+    dates = apps_df["date"].astype(str).tolist()
+    tids = apps_df["term_id"].astype(str).tolist()
+    apps_vals = apps_df["applications"].astype(int).tolist()
+    if has_cid:
+        cids = apps_df["course_id"].astype(str).tolist()
+        for d, cid, tid, val in zip(dates, cids, tids, apps_vals):
+            indexed.setdefault((cid, tid), []).append((d, val))
+    else:
+        for d, tid, val in zip(dates, tids, apps_vals):
+            indexed.setdefault(tid, []).append((d, val))
+    return indexed, has_cid
+
+
+def _index_ads_by_key(
+    ads_df: pd.DataFrame,
+) -> tuple[dict[tuple[str, str] | str, list[tuple[str, str, int]]], bool]:
+    """ads_df を 1 パス走査して (course_id, term_id) -> [(date, platform, cost_jpy)] 辞書へ変換する。"""
+    has_cid = "course_id" in ads_df.columns
+    indexed: dict[tuple[str, str] | str, list[tuple[str, str, int]]] = {}
+    if ads_df.empty:
+        return indexed, has_cid
+    dates = ads_df["date"].astype(str).tolist()
+    tids = ads_df["term_id"].astype(str).tolist()
+    plats = ads_df["platform"].astype(str).tolist()
+    costs = ads_df["cost_jpy"].astype(int).tolist()
+    if has_cid:
+        cids = ads_df["course_id"].astype(str).tolist()
+        for d, cid, tid, plat, cost in zip(dates, cids, tids, plats, costs):
+            indexed.setdefault((cid, tid), []).append((d, plat, cost))
+    else:
+        for d, tid, plat, cost in zip(dates, tids, plats, costs):
+            indexed.setdefault(tid, []).append((d, plat, cost))
+    return indexed, has_cid
+
+
+def _index_ga4_by_lp(
+    ga4_df: pd.DataFrame | None,
+) -> dict[str, list[tuple[str, bool, bool]]]:
+    """ga4_df（フル版・SQL軽量集約版の両対応）を 1 パス走査して lp -> [(date, has_form, has_paid)] へ変換する。"""
+    indexed: dict[str, list[tuple[str, bool, bool]]] = {}
+    if ga4_df is None or ga4_df.empty:
+        return indexed
+    dates = ga4_df["date"].astype(str).tolist()
+    lps = ga4_df["landing_page"].astype(str).tolist()
+    if "has_form_start" in ga4_df.columns and "has_paid_sessions" in ga4_df.columns:
+        forms = ga4_df["has_form_start"].tolist()
+        paids = ga4_df["has_paid_sessions"].tolist()
+        for d, lp, f, p in zip(dates, lps, forms, paids):
+            indexed.setdefault(lp, []).append((d, bool(f), bool(p)))
+    else:
+        forms = ga4_df["form_start"].tolist()
+        chs = ga4_df["channel_group"].astype(str).tolist()
+        sess = ga4_df["sessions"].tolist()
+        paid_set = set(PAID_CHANNELS)
+        for d, lp, f, ch, s in zip(dates, lps, forms, chs, sess):
+            indexed.setdefault(lp, []).append((d, f > 0, (ch in paid_set) and (s > 0)))
+    return indexed
+
+
 def build_reference_curve_model(
     master_df: pd.DataFrame,
     apps_df: pd.DataFrame,
     reference_date: str | date,
+    _apps_indexed: tuple[dict[tuple[str, str] | str, list[tuple[str, int]]], bool] | None = None,
 ) -> ReferenceCurveModel:
     """完了済み募集回（recruitment_end <= 基準日 かつ全募集日の実績あり）から標準 U 字カーブを構築する。"""
     ref_dt = _to_date(reference_date)
@@ -130,9 +198,13 @@ def build_reference_curve_model(
             excluded_terms=(),
         )
 
+    apps_map, apps_has_cid = _apps_indexed if _apps_indexed is not None else _index_apps_by_key(apps_df)
+
     for term in master_df.itertuples(index=False):
-        start_dt = _to_date(term.recruitment_start)
-        end_dt = _to_date(term.recruitment_end)
+        rec_start = str(term.recruitment_start)
+        rec_end = str(term.recruitment_end)
+        start_dt = _to_date(rec_start)
+        end_dt = _to_date(rec_end)
         if end_dt > ref_dt:
             continue
 
@@ -140,20 +212,21 @@ def build_reference_curve_model(
         if total_days <= 0:
             continue
 
-        if apps_df.empty:
+        key: tuple[str, str] | str = (str(term.course_id), str(term.term_id)) if apps_has_cid else str(term.term_id)
+        term_records = apps_map.get(key)
+        if not term_records:
             excluded_terms.append((str(term.term_id), "申込実績データ未登録"))
             continue
 
-        t_apps = _filter_by_course_term(apps_df, str(term.course_id), str(term.term_id))
-        t_apps = t_apps[
-            (t_apps["date"] >= term.recruitment_start)
-            & (t_apps["date"] <= term.recruitment_end)
-        ]
-        if t_apps.empty:
+        daily_sum: dict[str, int] = {}
+        for d, val in term_records:
+            if rec_start <= d <= rec_end:
+                daily_sum[d] = daily_sum.get(d, 0) + val
+
+        if not daily_sum:
             excluded_terms.append((str(term.term_id), "申込実績データ未登録"))
             continue
 
-        daily_sum = t_apps.groupby("date")["applications"].sum().to_dict()
         recorded_days = len(daily_sum)
         if recorded_days < total_days:
             excluded_terms.append(
@@ -213,18 +286,30 @@ def compute_term_progress_table(
     ga4_df: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, ReferenceCurveModel]:
     """全募集回の目標進捗・ギャップ・参考基準ペース・必要日次ペース一覧を算出する。"""
-    curve_model = build_reference_curve_model(master_df, apps_df, reference_date)
+    apps_indexed = _index_apps_by_key(apps_df)
+    curve_model = build_reference_curve_model(
+        master_df, apps_df, reference_date, _apps_indexed=apps_indexed
+    )
     if master_df.empty:
         return pd.DataFrame(), curve_model
 
     ref_dt = _to_date(reference_date)
     ref_str = ref_dt.strftime("%Y-%m-%d")
-    has_ga4 = ga4_df is not None and not ga4_df.empty
+
+    apps_map, apps_has_cid = apps_indexed
+    ads_map, ads_has_cid = _index_ads_by_key(ads_df)
+    ga4_map = _index_ga4_by_lp(ga4_df)
+
     rows: list[dict[str, object]] = []
 
     for term in master_df.itertuples(index=False):
-        start_dt = _to_date(term.recruitment_start)
-        end_dt = _to_date(term.recruitment_end)
+        tid = str(term.term_id)
+        cid = str(term.course_id)
+        lp = str(term.landing_page)
+        rec_start = str(term.recruitment_start)
+        rec_end = str(term.recruitment_end)
+        start_dt = _to_date(rec_start)
+        end_dt = _to_date(rec_end)
         total_days = (end_dt - start_dt).days + 1
 
         # 締切日境界を build_reference_curve_model（recruitment_end <= 基準日で完了）と統一
@@ -251,41 +336,29 @@ def compute_term_progress_table(
         target_apps = int(term.target_applications)
         ad_budget = int(term.ad_budget_jpy)
 
-        # 関連テーブル抽出（(course_id, term_id) の組で厳密照合）
-        if eff_end_dt is not None and not apps_df.empty:
-            t_apps = _filter_by_course_term(apps_df, str(term.course_id), str(term.term_id))
-            t_apps = t_apps[
-                (t_apps["date"] >= term.recruitment_start)
-                & (t_apps["date"] <= eff_end_str)
-            ]
-        else:
-            t_apps = pd.DataFrame(columns=["date", "course_id", "term_id", "applications"])
+        # 関連データ抽出（ループ内 pandas スライス・groupby なしの高速 Python 集計）
+        app_key: tuple[str, str] | str = (cid, tid) if apps_has_cid else tid
+        ad_key: tuple[str, str] | str = (cid, tid) if ads_has_cid else tid
 
-        if eff_end_dt is not None and not ads_df.empty:
-            t_ads = _filter_by_course_term(ads_df, str(term.course_id), str(term.term_id))
-            t_ads = t_ads[
-                (t_ads["date"] >= term.recruitment_start)
-                & (t_ads["date"] <= eff_end_str)
-            ]
-        else:
-            t_ads = pd.DataFrame(
-                columns=["date", "platform", "campaign_name", "course_id", "term_id", "cost_jpy"]
-            )
+        app_records = (
+            [(d, v) for d, v in apps_map.get(app_key, ()) if rec_start <= d <= eff_end_str]
+            if eff_end_dt is not None
+            else []
+        )
+        ad_records = (
+            [(d, p, c) for d, p, c in ads_map.get(ad_key, ()) if rec_start <= d <= eff_end_str]
+            if eff_end_dt is not None
+            else []
+        )
+        ga4_records = (
+            [(d, hf, hp) for d, hf, hp in ga4_map.get(lp, ()) if rec_start <= d <= eff_end_str]
+            if eff_end_dt is not None
+            else []
+        )
 
-        if eff_end_dt is not None and has_ga4 and ga4_df is not None:
-            t_ga4 = ga4_df[
-                (ga4_df["landing_page"] == term.landing_page)
-                & (ga4_df["date"] >= term.recruitment_start)
-                & (ga4_df["date"] <= eff_end_str)
-            ]
-        else:
-            t_ga4 = pd.DataFrame(
-                columns=["date", "landing_page", "channel_group", "sessions", "form_start"]
-            )
-
-        app_dates = set(t_apps["date"]) if not t_apps.empty else set()
-        ad_dates = set(t_ads["date"]) if not t_ads.empty else set()
-        ga4_dates = set(t_ga4["date"]) if not t_ga4.empty else set()
+        app_dates = {d for d, _ in app_records}
+        ad_dates = {d for d, _, _ in ad_records}
+        ga4_dates = {d for d, _, _ in ga4_records}
         active_dates = app_dates | ga4_dates
 
         # --- 申込実績【申込システム実測】と欠損・未取得判定 ---
@@ -302,14 +375,14 @@ def compute_term_progress_table(
             actual_apps = 0
             gap_apps = -target_apps
             achievement_rate = 0.0
-        elif t_apps.empty:
+        elif not app_records:
             apps_no_data = True
             apps_missing_days = elapsed_days
             actual_apps = None
             gap_apps = None
             achievement_rate = None
         else:
-            actual_apps = int(t_apps["applications"].sum())
+            actual_apps = sum(v for _, v in app_records)
             gap_apps = actual_apps - target_apps
             achievement_rate = actual_apps / target_apps if target_apps > 0 else 0.0
 
@@ -317,8 +390,8 @@ def compute_term_progress_table(
             # - GA4 がある場合: フォーム遷移>0 または 広告ありの日、および申込最新日より後の稼働日（更新遅れ）
             # - GA4 が無い場合: 経過暦日のうち申込行が無い日
             max_app_date = max(app_dates)
-            if not t_ga4.empty:
-                ga4_form_dates = set(t_ga4.loc[t_ga4["form_start"] > 0, "date"])
+            if ga4_records:
+                ga4_form_dates = {d for d, hf, _ in ga4_records if hf}
                 trailing_dates = {d for d in (ga4_dates | ad_dates) if d > max_app_date}
                 missing_app_date_set = (ga4_form_dates | ad_dates | trailing_dates) - app_dates
             else:
@@ -339,9 +412,7 @@ def compute_term_progress_table(
                 }
                 valid_win_days = win_days - len(win_missing)
                 if valid_win_days > 0:
-                    win_sum = int(
-                        t_apps.loc[t_apps["date"] >= win_start_str, "applications"].sum()
-                    )
+                    win_sum = sum(v for d, v in app_records if d >= win_start_str)
                     recent_7d_avg = win_sum / valid_win_days
 
             # 残期間の必要日次ペース
@@ -358,17 +429,8 @@ def compute_term_progress_table(
         if eff_end_dt is None:
             actual_ad_cost = 0
             budget_utilization = None
-        elif t_ads.empty:
-            paid_ga4_dates = (
-                set(
-                    t_ga4.loc[
-                        t_ga4["channel_group"].isin(PAID_CHANNELS) & (t_ga4["sessions"] > 0),
-                        "date",
-                    ]
-                )
-                if not t_ga4.empty
-                else set()
-            )
+        elif not ad_records:
+            paid_ga4_dates = {d for d, _, hp in ga4_records if hp}
             if paid_ga4_dates:
                 # GA4 に有料流入があるのに広告実績が 0 行 → 全日未取得（欠損）
                 ad_cost_is_missing = True
@@ -381,17 +443,22 @@ def compute_term_progress_table(
         else:
             ad_missing_set = set(active_dates - ad_dates)
             # 媒体単位の中抜け欠損も欠損日数に反映
-            for _, p_grp in t_ads.groupby("platform"):
-                p_dates = sorted(set(p_grp["date"]))
-                if len(p_dates) < 2:
+            plat_dates_map: dict[str, set[str]] = {}
+            total_cost = 0
+            for d, plat, cost in ad_records:
+                total_cost += cost
+                plat_dates_map.setdefault(plat, set()).add(d)
+            common_ad_active = ad_dates & active_dates
+            for p_date_set in plat_dates_map.values():
+                if len(p_date_set) < 2:
                     continue
-                first_d, last_d = p_dates[0], p_dates[-1]
-                p_date_set = set(p_dates)
-                for d in (ad_dates & active_dates):
+                first_d = min(p_date_set)
+                last_d = max(p_date_set)
+                for d in common_ad_active:
                     if first_d < d < last_d and d not in p_date_set:
                         ad_missing_set.add(d)
             ad_missing_days = len(ad_missing_set)
-            actual_ad_cost = int(t_ads["cost_jpy"].sum())
+            actual_ad_cost = total_cost
             budget_utilization = actual_ad_cost / ad_budget if ad_budget > 0 else None
 
         # --- 進捗ペース判定 ---
