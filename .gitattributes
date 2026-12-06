@@ -1,0 +1,27 @@
+# 改行コードを LF に統一し、Windows 環境での差分ノイズ（CRLF 警告）を防ぐ
+* text=auto eol=lf
+
+*.py text eol=lf
+*.md text eol=lf
+*.toml text eol=lf
+*.txt text eol=lf
+*.ini text eol=lf
+*.json text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.csv text eol=lf
+
+# Windows バッチファイルのみ CRLF を維持
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# バイナリファイルは改行変換対象外
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.zip binary
+*.db binary
+*.sqlite binary
+*.sqlite3 binary

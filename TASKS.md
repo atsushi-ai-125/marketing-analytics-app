@@ -1,28 +1,27 @@
 # TASKS.md
 
 マーケ数値管理Appのタスクと進捗を管理するファイルです。
+（最終更新: 2026-12-06 / `main` PR #9 反映時点）
 
 ## 完了済み
 
-- [x] Python と Git の動作確認
-- [x] プロジェクト専用 Python 仮想環境（`.venv`）の確認・再利用
-- [x] 初期ファイル・ディレクトリ作成（`AGENTS.md`, `README.md`, `TASKS.md`, `.gitignore`, `docs/`, `private/`）
-- [x] `.gitignore` への除外設定（仮想環境、キャッシュ、認証情報、`private/` など）
-- [x] `AGENTS.md` への品質・データ・設計ルール追記（実測値/推定値の区別、自動テスト、設計判断記録）
-- [x] 初回コミット作成（`chore: initialize project structure`）および `origin/main` への push
-- [x] 発注書（第 1.0 版）の要件分析・受入条件案の整理（`docs/requirements.md`）
-- [x] 提供ダミーデータ 4 CSV および同梱 `README.md` の全件調査・整合性検証・分析課題整理（`docs/data_analysis.md`）
-- [x] 未確定事項・確認課題の洗い出し（`docs/open_questions.md`）
-- [x] `AGENTS.md` へのルール追記（指標定義・データ検証の厳守、意思決定・学習サポート）
-- [x] Step 1 確定：フェーズ 1（必須要件 M-1〜M-7）の重点課題・指標定義（CVR / CPA / 進捗ペース）・異常データ処理ルール・性能品質 4 観点目標の合意および仕様書作成（`docs/metrics_and_policy.md`）
-- [x] Step 2 作成：技術スタック選定（Streamlit / pandas / Plotly / SQLite / pytest）の合意およびシステム設計・DB 設計・画面設計書作成（`docs/architecture.md`）
-- [x] Step 3 完了：実装ブランチ `feat/mvp-core` での環境整備（`.gitignore`, `AGENTS.md`, `requirements.txt`）・必須機能実装（M-1 / M-2 / M-3）および自動テスト 14 件全件パス
+### フェーズ 0〜1：環境構築・要件定義・MVP 実装・効果検証
+- [x] Python / Git / プロジェクト専用仮想環境（`.venv`）確認および初期ファイル作成（`AGENTS.md`, `README.md`, `TASKS.md`, `.gitignore`, `docs/`, `private/`）
+- [x] 要件分析・提供ダミーデータ 4 CSV 全件調査・未確定事項整理（`docs/requirements.md`, `docs/data_analysis.md`, `docs/open_questions.md` / PR #1）
+- [x] Step 1〜2 確定：指標定義・異常データ方針・性能目標および技術スタック・システム／DB／画面設計（`docs/metrics_and_policy.md`, `docs/architecture.md` / PR #1, #2）
+- [x] Step 3 完了：フェーズ 1 MVP 実装（M-1 データ取込・M-2 チャネル別ダッシュボード・M-3 目標進捗一覧）、UI/UX クロスレビュー反映、自動テスト整備（PR #3, #4）
+- [x] Step 4 完了：M-5 効果確認（Round 1 & Round 2）・116 万行級 SQL 絞り込み最適化・M-2 7 日ローリング再設計・独立再計算（誤差 0 照合）・標準検証／日常レビュー手順策定（`docs/verification_m5.md`, `docs/m5_verification_protocol.md`, `docs/review_workflow.md` / PR #5）
 
-## 次のステップ（未着手）
+### フェーズ 2：推奨要件（R-1〜R-3）・UI/UX 統一
+- [x] R-1 実装：キーイベント別ファネル分析ページ（ボリューム診断・過去ベンチマーク・M-2 状態共有 / PR #6）
+- [x] UI/UX 横断リファクタ：セマンティックカラー統一・ページ地図＆1 行結論バナー・文字切れ対策および恒久ガイドライン策定（`docs/ui_ux_guidelines.md` / PR #7）
+- [x] R-3 実装：前回募集比較ページ（経過日数揃え・累積差・3 要因分解・他講座標準進捗カーブ `S(p)` / PR #8）
+- [x] R-2 実装：講座・目標管理ページ（サイドバー 2 グループ化・実績連動ロック・原子的トランザクション保護 / PR #9）
 
-- [ ] 外部資料・最新情報の確認（質問回答一覧、発注書改訂有無、第 7 回講義 AWS 環境案内、最終課題の評価基準、ダミーデータ同梱可否）
-- [ ] Step 3 ブラウザ実機確認・`feat/mvp-core` のコミット・push・PR マージ
-- [ ] Step 4：効果検証（M-5：4 観点実測）・別手段での数値照合
-- [ ] Step 4：効果検証（M-5：4 観点実測）・別手段での数値照合
-- [ ] Step 5：運用手順書および `README.md`（M-4, M-7）・機密情報確認（M-6）・説明資料（PDF）整備
-- [ ] （フェーズ 2・将来拡張）推奨要件（R-1〜R-3）・任意要件（O-1〜）の追加検討・実装
+## 次のステップ（進行中・未着手）
+
+- [ ] `README.md` の最新化（6 画面構成・R-2 対応・M-4 運用手順・M-7 反映）
+- [ ] フェーズ 3 事前基盤整備（共通サービス層・DB / 取込の堅牢化）
+- [ ] 任意要件 O-1（異常検知：コンテキスト分離によるブラインド設計、Push 通知エンジン＋Pull 深掘り連携）の検討・実装
+- [ ] 最終提出に向けた確認・仕上げ（機密情報チェック M-6、外部資料・ダミーデータ同梱可否確認、説明資料 PDF 整備）
+- [ ] 最終節目レビュー（M-5 総合検証・全自動テスト PASS 確認）
