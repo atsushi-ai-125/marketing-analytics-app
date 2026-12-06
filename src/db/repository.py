@@ -98,6 +98,288 @@ def upsert_course_master(
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 
+def insert_course_master_in_conn(
+    conn,
+    record: dict[str, object],
+) -> None:
+    """既存トランザクション内で course_master へ単一レコードを新規登録する。"""
+    conn.execute(
+        """
+        INSERT INTO course_master (
+            term_id, course_id, course_name, landing_page, term_name,
+            recruitment_start, recruitment_end, course_start,
+            target_applications, ad_budget_jpy
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            str(record["term_id"]),
+            str(record["course_id"]),
+            str(record["course_name"]),
+            str(record["landing_page"]),
+            str(record["term_name"]),
+            str(record["recruitment_start"]),
+            str(record["recruitment_end"]),
+            str(record["course_start"]),
+            int(record["target_applications"]),
+            int(record["ad_budget_jpy"]),
+        ),
+    )
+
+
+def insert_course_master_record(
+    record: dict[str, object],
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> None:
+    """course_master へ単一レコードを新規登録する（既存 term_id がある場合は IntegrityError）。"""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        insert_course_master_in_conn(conn, record)
+        conn.commit()
+
+
+def update_course_master_in_conn(
+    conn,
+    record: dict[str, object],
+    sync_course_name: bool = False,
+) -> tuple[bool, int]:
+    """既存トランザクション内で course_master を更新する（sync_course_name=True のときのみ同一講座名を同期）。"""
+    term_id = str(record["term_id"])
+    course_id = str(record["course_id"])
+    course_name = str(record["course_name"])
+    cur = conn.execute(
+        """
+        UPDATE course_master
+        SET course_id = ?,
+            course_name = ?,
+            landing_page = ?,
+            term_name = ?,
+            recruitment_start = ?,
+            recruitment_end = ?,
+            course_start = ?,
+            target_applications = ?,
+            ad_budget_jpy = ?
+        WHERE term_id = ?
+        """,
+        (
+            course_id,
+            course_name,
+            str(record["landing_page"]),
+            str(record["term_name"]),
+            str(record["recruitment_start"]),
+            str(record["recruitment_end"]),
+            str(record["course_start"]),
+            int(record["target_applications"]),
+            int(record["ad_budget_jpy"]),
+            term_id,
+        ),
+    )
+    updated = cur.rowcount > 0
+    synced_others = 0
+    if updated and sync_course_name:
+        sync_cur = conn.execute(
+            """
+            UPDATE course_master
+            SET course_name = ?
+            WHERE course_id = ?
+              AND term_id != ?
+              AND course_name != ?
+            """,
+            (course_name, course_id, term_id, course_name),
+        )
+        synced_others = max(int(sync_cur.rowcount), 0)
+    return updated, synced_others
+
+
+def update_course_master_record(
+    record: dict[str, object],
+    sync_course_name: bool = False,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> tuple[bool, int]:
+    """course_master の既存募集回を更新する。
+
+    sync_course_name=True の場合、同一 course_id の他募集回の course_name も同一トランザクションで同期更新する。
+    戻り値: (対象行を更新したか, 同一講座の他回を同期更新した件数)
+    """
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        updated, synced_others = update_course_master_in_conn(
+            conn, record, sync_course_name=sync_course_name
+        )
+        conn.commit()
+    return updated, synced_others
+
+
+def delete_course_master_in_conn(
+    conn,
+    term_id: str,
+) -> bool:
+    """既存トランザクション内で指定 term_id のレコードを削除する。"""
+    cur = conn.execute(
+        "DELETE FROM course_master WHERE term_id = ?",
+        (str(term_id),),
+    )
+    return cur.rowcount > 0
+
+
+def delete_course_master_record(
+    term_id: str,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> bool:
+    """course_master から指定 term_id のレコードを削除する。"""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        deleted = delete_course_master_in_conn(conn, term_id)
+        conn.commit()
+        return deleted
+
+
+def load_course_master_in_conn(conn) -> pd.DataFrame:
+    """既存コネクションから講座目標マスタ全件を取得する。"""
+    return pd.read_sql_query(
+        """
+        SELECT term_id, course_id, course_name, landing_page, term_name,
+               recruitment_start, recruitment_end, course_start,
+               target_applications, ad_budget_jpy
+        FROM course_master
+        ORDER BY recruitment_start DESC, term_id ASC
+        """,
+        conn,
+    )
+
+
+def get_reference_date_in_conn(conn) -> str | None:
+    """既存コネクションから基準日（最新日）を取得する。"""
+    dates: list[str] = []
+    for table in ("applications_daily", "ga4_daily", "ads_daily"):
+        row = conn.execute(f"SELECT MAX(date) FROM {table}").fetchone()
+        if row and row[0]:
+            dates.append(str(row[0]))
+    return max(dates) if dates else None
+
+
+def get_term_actual_data_summary_in_conn(conn) -> dict[str, dict[str, object]]:
+    """既存コネクション上で全募集回の実績紐づき件数と日付範囲を取得する（term_id 直接紐づき件数も含む）。"""
+    summary: dict[str, dict[str, object]] = {}
+    master_rows = conn.execute(
+        "SELECT term_id, course_id FROM course_master"
+    ).fetchall()
+    term_to_course = {str(r[0]): str(r[1]) for r in master_rows}
+    for tid in term_to_course:
+        summary[tid] = {
+            "apps_days": 0,
+            "apps_min_date": None,
+            "apps_max_date": None,
+            "total_applications": 0,
+            "ads_days": 0,
+            "ads_min_date": None,
+            "ads_max_date": None,
+            "ga4_days": 0,
+            "raw_apps_rows": 0,
+            "raw_ads_rows": 0,
+        }
+
+    # term_id 単位での直接実績行数（course_id 不一致の残存行も削除保護に含める）
+    raw_app_rows = conn.execute(
+        "SELECT term_id, COUNT(*) FROM applications_daily GROUP BY term_id"
+    ).fetchall()
+    for r in raw_app_rows:
+        tid = str(r[0])
+        if tid in summary:
+            summary[tid]["raw_apps_rows"] = int(r[1] or 0)
+
+    raw_ad_rows = conn.execute(
+        "SELECT term_id, COUNT(*) FROM ads_daily GROUP BY term_id"
+    ).fetchall()
+    for r in raw_ad_rows:
+        tid = str(r[0])
+        if tid in summary:
+            summary[tid]["raw_ads_rows"] = int(r[1] or 0)
+
+    # 申込実績（(course_id, term_id) 一致分）
+    app_rows = conn.execute(
+        """
+        SELECT a.term_id, COUNT(DISTINCT a.date), MIN(a.date), MAX(a.date), SUM(a.applications)
+        FROM applications_daily a
+        INNER JOIN course_master m
+          ON m.term_id = a.term_id AND m.course_id = a.course_id
+        GROUP BY a.term_id
+        """
+    ).fetchall()
+    for r in app_rows:
+        tid = str(r[0])
+        if tid in summary:
+            summary[tid]["apps_days"] = int(r[1] or 0)
+            summary[tid]["apps_min_date"] = str(r[2]) if r[2] else None
+            summary[tid]["apps_max_date"] = str(r[3]) if r[3] else None
+            summary[tid]["total_applications"] = int(r[4] or 0)
+
+    # 広告実績（(course_id, term_id) 一致分）
+    ad_rows = conn.execute(
+        """
+        SELECT d.term_id, COUNT(DISTINCT d.date), MIN(d.date), MAX(d.date)
+        FROM ads_daily d
+        INNER JOIN course_master m
+          ON m.term_id = d.term_id AND m.course_id = d.course_id
+        GROUP BY d.term_id
+        """
+    ).fetchall()
+    for r in ad_rows:
+        tid = str(r[0])
+        if tid in summary:
+            summary[tid]["ads_days"] = int(r[1] or 0)
+            summary[tid]["ads_min_date"] = str(r[2]) if r[2] else None
+            summary[tid]["ads_max_date"] = str(r[3]) if r[3] else None
+
+    # 期間内 GA4（CROSS JOIN で course_master 外ループ固定＋idx_ga4_daily_lp_date レンジ検索）
+    ga4_rows = conn.execute(
+        """
+        SELECT m.term_id, COUNT(DISTINCT g.date)
+        FROM course_master m
+        CROSS JOIN ga4_daily g
+        WHERE g.landing_page = m.landing_page
+          AND g.date >= m.recruitment_start
+          AND g.date <= m.recruitment_end
+        GROUP BY m.term_id
+        """
+    ).fetchall()
+    for r in ga4_rows:
+        tid = str(r[0])
+        if tid in summary:
+            summary[tid]["ga4_days"] = int(r[1] or 0)
+
+    return summary
+
+
+def get_term_actual_data_summary(
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> dict[str, dict[str, object]]:
+    """全募集回について、申込・広告・期間内 GA4 の実績紐づき件数と日付範囲を高速 SQL 取得する（R-2 用）。"""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        return get_term_actual_data_summary_in_conn(conn)
+
+
+def load_master_edit_logs(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    limit: int = 30,
+) -> pd.DataFrame:
+    """画面操作によるマスタ変更履歴（dataset_type='master_edit'）を取得する。"""
+    init_db(db_path)
+    with get_connection(db_path) as conn:
+        return pd.read_sql_query(
+            """
+            SELECT id, imported_at, dataset_type, file_name,
+                   rows_processed, status, warning_count, warnings_json
+            FROM import_logs
+            WHERE dataset_type = 'master_edit'
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            conn,
+            params=[int(limit)],
+        )
+
+
 def upsert_ga4_daily(
     df: pd.DataFrame,
     db_path: Path | str = DEFAULT_DB_PATH,
@@ -225,6 +507,37 @@ def upsert_applications_daily(
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 
+def insert_import_log_in_conn(
+    conn,
+    dataset_type: str,
+    file_name: str,
+    rows_processed: int,
+    status: str,
+    warnings: list[str],
+    warning_count: int | None = None,
+) -> None:
+    """既存トランザクション内で import_logs へ履歴を書き込む。"""
+    now_str = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
+    resolved_warning_count = len(warnings) if warning_count is None else int(warning_count)
+    conn.execute(
+        """
+        INSERT INTO import_logs (
+            imported_at, dataset_type, file_name, rows_processed,
+            status, warning_count, warnings_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            now_str,
+            dataset_type,
+            file_name,
+            int(rows_processed),
+            status,
+            resolved_warning_count,
+            json.dumps(warnings, ensure_ascii=False),
+        ),
+    )
+
+
 def log_import(
     dataset_type: str,
     file_name: str,
@@ -232,27 +545,19 @@ def log_import(
     status: str,
     warnings: list[str],
     db_path: Path | str = DEFAULT_DB_PATH,
+    warning_count: int | None = None,
 ) -> None:
-    """データ取り込み履歴を import_logs へ記録する。"""
+    """データ取り込み・マスタ編集履歴を import_logs へ記録する。"""
     init_db(db_path)
-    now_str = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
     with get_connection(db_path) as conn:
-        conn.execute(
-            """
-            INSERT INTO import_logs (
-                imported_at, dataset_type, file_name, rows_processed,
-                status, warning_count, warnings_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                now_str,
-                dataset_type,
-                file_name,
-                int(rows_processed),
-                status,
-                len(warnings),
-                json.dumps(warnings, ensure_ascii=False),
-            ),
+        insert_import_log_in_conn(
+            conn=conn,
+            dataset_type=dataset_type,
+            file_name=file_name,
+            rows_processed=rows_processed,
+            status=status,
+            warnings=warnings,
+            warning_count=warning_count,
         )
         conn.commit()
 

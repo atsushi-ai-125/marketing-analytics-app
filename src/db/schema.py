@@ -103,6 +103,31 @@ def get_connection(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Co
         conn.close()
 
 
+@contextmanager
+def get_write_transaction(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Connection]:
+    """BEGIN IMMEDIATE による原子的書き込みトランザクションを開始し、例外時は必ず ROLLBACK する。"""
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), isolation_level=None)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("BEGIN IMMEDIATE;")
+        yield conn
+        if conn.in_transaction:
+            conn.execute("COMMIT;")
+    except Exception:
+        try:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK;")
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
 def init_db(db_path: Path | str = DEFAULT_DB_PATH) -> Path:
     """データベースおよび全テーブル・インデックスを初期化する。"""
     path = Path(db_path)

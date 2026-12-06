@@ -11,6 +11,7 @@ DATASET_GA4_DAILY = "ga4_daily"
 DATASET_ADS_DAILY = "ads_daily"
 DATASET_APPLICATIONS_DAILY = "applications_daily"
 DATASET_CROSS_CHECK = "cross_check"
+DATASET_MASTER_EDIT = "master_edit"
 
 DATASET_LABELS: dict[str, str] = {
     DATASET_GA4_DAILY: "① 流入・キーイベント GA4",
@@ -18,6 +19,7 @@ DATASET_LABELS: dict[str, str] = {
     DATASET_APPLICATIONS_DAILY: "③ 申込実績",
     DATASET_COURSE_MASTER: "④ 講座目標マスタ",
     DATASET_CROSS_CHECK: "横断検証（整合性・欠損）",
+    DATASET_MASTER_EDIT: "講座・目標管理（画面編集）",
 }
 
 # 画面表示用の並び順（①→②→③→④）
