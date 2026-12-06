@@ -372,6 +372,50 @@ def ingest_single_csv(
             notices=val.notices,
         )
 
+    # マスタ再取込時、すでに申込・広告実績が存在する term_id の course_id 変更を禁止して実績の孤立を防ぐ
+    if val.dataset_type == DATASET_COURSE_MASTER:
+        existing_apps = load_applications_daily(db_path)
+        existing_ads = load_ads_daily(db_path)
+        actual_term_courses: dict[str, set[str]] = {}
+        for df_act in (existing_apps, existing_ads):
+            if not df_act.empty:
+                for tid, cid in (
+                    df_act[["term_id", "course_id"]].drop_duplicates().itertuples(index=False, name=None)
+                ):
+                    actual_term_courses.setdefault(str(tid), set()).add(str(cid))
+        if actual_term_courses:
+            protected_conflicts: list[str] = []
+            for idx, r in enumerate(val.normalized_df.itertuples(index=False), start=2):
+                tid = str(r.term_id)
+                cid = str(r.course_id)
+                if tid in actual_term_courses and actual_term_courses[tid] != {cid}:
+                    expected_cids = ", ".join(sorted(actual_term_courses[tid]))
+                    protected_conflicts.append(
+                        f"行{idx}({tid}: CSV={cid} ≠ 既存実績={expected_cids})"
+                    )
+            if protected_conflicts:
+                err_msg = (
+                    f"実績データ（申込・広告）が存在する募集回の course_id を変更しようとした行が "
+                    f"{len(protected_conflicts)} 件あるため取り込みを中止しました"
+                    f"（例: {', '.join(protected_conflicts[:5])}）。"
+                )
+                log_import(
+                    dataset_type=val.dataset_type,
+                    file_name=resolved_name,
+                    rows_processed=0,
+                    status="error",
+                    warnings=[err_msg] + val.warnings,
+                    db_path=db_path,
+                )
+                return FileImportResult(
+                    file_name=resolved_name,
+                    dataset_type=val.dataset_type,
+                    success=False,
+                    errors=[err_msg],
+                    warnings=val.warnings,
+                    notices=val.notices,
+                )
+
     # マスタ登録済みの場合、既存 term_id に対する course_id 不一致行は取り込み時に拒否して二重計上を防ぐ
     if val.dataset_type in (DATASET_ADS_DAILY, DATASET_APPLICATIONS_DAILY):
         master_df = load_course_master(db_path)

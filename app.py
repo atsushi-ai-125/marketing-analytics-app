@@ -18,6 +18,7 @@ from src.ui.page_comparison import render_page_comparison
 from src.ui.page_dashboard import render_page_dashboard
 from src.ui.page_funnel import render_page_funnel
 from src.ui.page_import import render_page_import
+from src.ui.page_master import render_page_master
 from src.ui.page_progress import render_page_progress
 
 PAGE_PROGRESS = "📊 目標進捗一覧"
@@ -25,7 +26,40 @@ PAGE_DASHBOARD = "📈 チャネル別ダッシュボード"
 PAGE_FUNNEL = "🔍 ファネル分析"
 PAGE_COMPARISON = "🔁 前回募集比較"
 PAGE_IMPORT = "📥 データ取り込み"
-NAV_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_FUNNEL, PAGE_COMPARISON, PAGE_IMPORT]
+PAGE_MASTER = "⚙️ 講座・目標管理"
+
+ANALYSIS_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_FUNNEL, PAGE_COMPARISON]
+MANAGE_PAGES = [PAGE_IMPORT, PAGE_MASTER]
+NAV_PAGES = ANALYSIS_PAGES + MANAGE_PAGES
+
+
+def _sync_nav_state(target_page: str) -> None:
+    """サイドバー 2 グループ（分析・確認 / データ・設定管理）の排他選択状態を同期する。"""
+    st.session_state["active_page"] = target_page
+    if target_page in ANALYSIS_PAGES:
+        st.session_state["sidebar_nav_radio"] = target_page
+        st.session_state["sidebar_nav_manage"] = None
+    elif target_page in MANAGE_PAGES:
+        st.session_state["sidebar_nav_radio"] = None
+        st.session_state["sidebar_nav_manage"] = target_page
+    else:
+        st.session_state["active_page"] = PAGE_PROGRESS
+        st.session_state["sidebar_nav_radio"] = PAGE_PROGRESS
+        st.session_state["sidebar_nav_manage"] = None
+
+
+def _on_select_analysis_nav() -> None:
+    chosen = st.session_state.get("sidebar_nav_radio")
+    if chosen is not None:
+        st.session_state["sidebar_nav_manage"] = None
+        st.session_state["active_page"] = chosen
+
+
+def _on_select_manage_nav() -> None:
+    chosen = st.session_state.get("sidebar_nav_manage")
+    if chosen is not None:
+        st.session_state["sidebar_nav_radio"] = None
+        st.session_state["active_page"] = chosen
 
 
 def _go_to_page(page_name: str, term_id: str | None = None) -> None:
@@ -48,9 +82,13 @@ def main() -> None:
     init_db(db_path)
 
     if "pending_nav_page" in st.session_state:
-        st.session_state["sidebar_nav_radio"] = st.session_state.pop("pending_nav_page")
-    if "sidebar_nav_radio" not in st.session_state:
-        st.session_state["sidebar_nav_radio"] = PAGE_PROGRESS
+        _sync_nav_state(str(st.session_state.pop("pending_nav_page")))
+    elif "active_page" not in st.session_state:
+        _sync_nav_state(PAGE_PROGRESS)
+    else:
+        # 初期描画や外部からの状態設定時でも両ラジオキーが必ず存在するように補完
+        if "sidebar_nav_radio" not in st.session_state or "sidebar_nav_manage" not in st.session_state:
+            _sync_nav_state(str(st.session_state["active_page"]))
 
     data = load_sidebar_context_cached(str(db_path))
     summary: dict[str, object] = data["summary"]  # type: ignore[assignment]
@@ -60,12 +98,23 @@ def main() -> None:
         st.title("マーケ数値管理App")
         st.caption("講座 LP マーケティング数値 一元管理ダッシュボード")
 
-        chosen_page = st.radio(
-            "メニュー",
-            options=NAV_PAGES,
+        st.markdown("**📊 分析・確認**")
+        st.radio(
+            "分析・確認メニュー",
+            options=ANALYSIS_PAGES,
             key="sidebar_nav_radio",
+            label_visibility="collapsed",
+            on_change=_on_select_analysis_nav,
         )
-        st.session_state["active_page"] = chosen_page
+
+        st.markdown("**🛠️ データ・設定管理**")
+        st.radio(
+            "データ・設定管理メニュー",
+            options=MANAGE_PAGES,
+            key="sidebar_nav_manage",
+            label_visibility="collapsed",
+            on_change=_on_select_manage_nav,
+        )
 
         st.divider()
         st.markdown("**データ状態**")
@@ -73,7 +122,15 @@ def main() -> None:
         st.markdown(f"- 登録募集回数: `{tables_info['course_master']['rows']} 件`")
         st.markdown(f"- 最終更新: `{summary.get('last_imported_at') or '未実行'}`")
 
-    active_page = st.session_state["active_page"]
+    # 万一どちらも None になった場合は active_page をフォールバック維持
+    active_page = (
+        st.session_state.get("sidebar_nav_radio")
+        or st.session_state.get("sidebar_nav_manage")
+        or st.session_state.get("active_page")
+        or PAGE_PROGRESS
+    )
+    st.session_state["active_page"] = active_page
+
     if active_page == PAGE_PROGRESS:
         st.session_state["last_rendered_page"] = "progress"
         render_page_progress(
@@ -97,9 +154,16 @@ def main() -> None:
             on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
             on_open_funnel=lambda tid: _go_to_page(PAGE_FUNNEL, term_id=tid),
         )
+    elif active_page == PAGE_MASTER:
+        st.session_state["last_rendered_page"] = "master"
+        render_page_master(
+            on_go_progress=lambda: _go_to_page(PAGE_PROGRESS),
+        )
     else:
         st.session_state["last_rendered_page"] = "import"
-        render_page_import()
+        render_page_import(
+            on_go_master=lambda: _go_to_page(PAGE_MASTER),
+        )
 
 
 if __name__ == "__main__":

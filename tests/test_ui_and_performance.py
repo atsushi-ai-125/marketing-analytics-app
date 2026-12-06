@@ -210,7 +210,7 @@ def test_ui_all_three_pages_with_synthetic_data_always_runs(tmp_path: Path):
     assert any("2026-08-25" in w.value for w in at.warning)
 
     # データ取り込み画面へ遷移して現在データの横断警告が表示されること
-    nav_radio = at.sidebar.radio(key="sidebar_nav_radio")
+    nav_radio = at.sidebar.radio(key="sidebar_nav_manage")
     nav_radio.set_value("📥 データ取り込み").run()
     assert not at.exception
     assert any("データ取り込み" in t.value for t in at.title)
@@ -309,7 +309,7 @@ def test_ui_all_three_pages_with_real_dummy_data(tmp_path: Path):
     assert not at.exception
 
     # サイドバーでデータ取り込み画面へ切り替え、未選択時は取込ボタンが disabled であること
-    nav_radio = at.sidebar.radio(key="sidebar_nav_radio")
+    nav_radio = at.sidebar.radio(key="sidebar_nav_manage")
     nav_radio.set_value("📥 データ取り込み").run()
     assert not at.exception
     assert any("データ取り込み" in t.value for t in at.title)

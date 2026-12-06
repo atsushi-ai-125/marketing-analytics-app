@@ -290,6 +290,100 @@ def _check_duplicate_keys(df: pd.DataFrame, key_cols: list[str]) -> list[str]:
     ]
 
 
+def validate_course_master_frame(
+    raw_df: pd.DataFrame,
+) -> tuple[pd.DataFrame, list[str], list[str]]:
+    """course_master の DataFrame に対して型・日付・数値範囲・期間順序・重複を共通検証する。"""
+    errors: list[str] = []
+    warnings: list[str] = []
+    norm = pd.DataFrame()
+    for str_col in ("course_id", "course_name", "landing_page", "term_id", "term_name"):
+        norm[str_col] = raw_df[str_col].astype(str).str.strip()
+
+    for date_col in ("recruitment_start", "recruitment_end", "course_start"):
+        parsed_dates, d_errs, _ = _parse_strict_date(
+            raw_df[date_col], date_col, allow_yyyymmdd=False
+        )
+        errors.extend(d_errs)
+        norm[date_col] = parsed_dates
+
+    target_vals, t_errs = _parse_non_negative_int(
+        raw_df["target_applications"], "target_applications", min_value=1
+    )
+    budget_vals, b_errs = _parse_non_negative_int(
+        raw_df["ad_budget_jpy"], "ad_budget_jpy", min_value=0
+    )
+    errors.extend(t_errs)
+    errors.extend(b_errs)
+    norm["target_applications"] = target_vals
+    norm["ad_budget_jpy"] = budget_vals
+
+    if not errors:
+        errors.extend(_check_duplicate_keys(norm, ["term_id"]))
+        bad_period = norm[norm["recruitment_start"] > norm["recruitment_end"]]
+        if not bad_period.empty:
+            errors.append(
+                f"募集開始日が募集終了日より後になっている行があります: {bad_period['term_id'].tolist()}"
+            )
+        bad_start = norm[norm["recruitment_start"] > norm["course_start"]]
+        if not bad_start.empty:
+            errors.append(
+                f"募集開始日が開講日より後になっている行があります: {bad_start['term_id'].tolist()}"
+            )
+        # 同一 LP での募集期間重複チェック（CSV 取り込みでは警告）
+        for lp, grp in norm.groupby("landing_page"):
+            ordered = grp.sort_values("recruitment_start").reset_index(drop=True)
+            for i in range(len(ordered) - 1):
+                cur = ordered.iloc[i]
+                nxt = ordered.iloc[i + 1]
+                if cur["recruitment_end"] >= nxt["recruitment_start"]:
+                    warnings.append(
+                        f"同一 LP ({lp}) で募集期間が重複しています: "
+                        f"{cur['term_id']} ({cur['recruitment_start']}〜{cur['recruitment_end']}) と "
+                        f"{nxt['term_id']} ({nxt['recruitment_start']}〜{nxt['recruitment_end']})"
+                    )
+
+    return norm, errors, warnings
+
+
+def validate_course_master_record(
+    record: dict[str, object],
+) -> tuple[dict[str, object] | None, list[str]]:
+    """単一 course_master レコードを CSV 取り込みと同一基準で検証・正規化する（R-2 共用）。"""
+    req_cols = REQUIRED_COLUMNS[DATASET_COURSE_MASTER]
+    missing = [c for c in req_cols if c not in record]
+    if missing:
+        return None, [f"必須項目が不足しています: {missing}"]
+
+    raw_row = {
+        col: "" if record.get(col) is None else str(record.get(col))
+        for col in req_cols
+    }
+    raw_df = pd.DataFrame([raw_row])
+    null_errors = _check_null_cells(raw_df, req_cols)
+    if null_errors:
+        return None, null_errors
+
+    norm_df, errors, _ = validate_course_master_frame(raw_df)
+    if errors:
+        return None, errors
+
+    row = norm_df.iloc[0]
+    normalized = {
+        "course_id": str(row["course_id"]),
+        "course_name": str(row["course_name"]),
+        "landing_page": str(row["landing_page"]),
+        "term_id": str(row["term_id"]),
+        "term_name": str(row["term_name"]),
+        "recruitment_start": str(row["recruitment_start"]),
+        "recruitment_end": str(row["recruitment_end"]),
+        "course_start": str(row["course_start"]),
+        "target_applications": int(row["target_applications"]),
+        "ad_budget_jpy": int(row["ad_budget_jpy"]),
+    }
+    return normalized, []
+
+
 def validate_csv(
     source: Path | str | bytes | BinaryIO,
     file_name: str = "",
@@ -351,52 +445,9 @@ def validate_csv(
         )
 
     if detected == DATASET_COURSE_MASTER:
-        norm = pd.DataFrame()
-        for str_col in ("course_id", "course_name", "landing_page", "term_id", "term_name"):
-            norm[str_col] = raw_df[str_col].astype(str).str.strip()
-
-        for date_col in ("recruitment_start", "recruitment_end", "course_start"):
-            parsed_dates, d_errs, _ = _parse_strict_date(
-                raw_df[date_col], date_col, allow_yyyymmdd=False
-            )
-            errors.extend(d_errs)
-            norm[date_col] = parsed_dates
-
-        target_vals, t_errs = _parse_non_negative_int(
-            raw_df["target_applications"], "target_applications", min_value=1
-        )
-        budget_vals, b_errs = _parse_non_negative_int(
-            raw_df["ad_budget_jpy"], "ad_budget_jpy", min_value=0
-        )
-        errors.extend(t_errs)
-        errors.extend(b_errs)
-        norm["target_applications"] = target_vals
-        norm["ad_budget_jpy"] = budget_vals
-
-        if not errors:
-            errors.extend(_check_duplicate_keys(norm, ["term_id"]))
-            bad_period = norm[norm["recruitment_start"] > norm["recruitment_end"]]
-            if not bad_period.empty:
-                errors.append(
-                    f"募集開始日が募集終了日より後になっている行があります: {bad_period['term_id'].tolist()}"
-                )
-            bad_start = norm[norm["recruitment_start"] > norm["course_start"]]
-            if not bad_start.empty:
-                errors.append(
-                    f"募集開始日が開講日より後になっている行があります: {bad_start['term_id'].tolist()}"
-                )
-            # 同一 LP での募集期間重複チェック（警告）
-            for lp, grp in norm.groupby("landing_page"):
-                ordered = grp.sort_values("recruitment_start").reset_index(drop=True)
-                for i in range(len(ordered) - 1):
-                    cur = ordered.iloc[i]
-                    nxt = ordered.iloc[i + 1]
-                    if cur["recruitment_end"] >= nxt["recruitment_start"]:
-                        warnings.append(
-                            f"同一 LP ({lp}) で募集期間が重複しています: "
-                            f"{cur['term_id']} ({cur['recruitment_start']}〜{cur['recruitment_end']}) と "
-                            f"{nxt['term_id']} ({nxt['recruitment_start']}〜{nxt['recruitment_end']})"
-                        )
+        norm, cm_errs, cm_warns = validate_course_master_frame(raw_df)
+        errors.extend(cm_errs)
+        warnings.extend(cm_warns)
 
     elif detected == DATASET_GA4_DAILY:
         norm = pd.DataFrame()

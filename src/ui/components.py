@@ -47,6 +47,7 @@ from src.analytics.term_comparison import (
 )
 from src.db.repository import (
     get_database_summary,
+    get_term_actual_data_summary,
     load_ads_daily,
     load_ads_daily_for_progress,
     load_applications_daily,
@@ -399,6 +400,27 @@ def _load_sidebar_context_impl(
 def load_sidebar_context_cached(db_path_str: str) -> dict[str, object]:
     """サイドバー・マスタ選択に必要な軽量データ（course_master と DB サマリー）のみを世代付きキャッシュ読込する。"""
     return _load_sidebar_context_impl(db_path_str, get_db_version_token(db_path_str))
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _load_master_management_context_impl(
+    db_path_str: str,
+    db_version: tuple[int, int, int, int, int],
+) -> dict[str, object]:
+    _ = db_version
+    db_path = Path(db_path_str)
+    return {
+        "master": load_course_master(db_path),
+        "actuals": get_term_actual_data_summary(db_path),
+        "summary": get_database_summary(db_path),
+    }
+
+
+def load_master_management_context_cached(db_path_str: str) -> dict[str, object]:
+    """画面 R-2（講座・目標管理）向けにマスタ全件・実績紐づきサマリー・DB サマリーを世代付きキャッシュ取得する。"""
+    return _load_master_management_context_impl(
+        db_path_str, get_db_version_token(db_path_str)
+    )
 
 
 @st.cache_data(show_spinner=False, max_entries=16)

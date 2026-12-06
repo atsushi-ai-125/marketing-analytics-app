@@ -7,13 +7,19 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+from typing import Callable
 
 import pandas as pd
 import streamlit as st
 
-from src.analytics.constants import DATASET_DISPLAY_ORDER, DATASET_LABELS
+from src.analytics.constants import (
+    DATASET_COURSE_MASTER,
+    DATASET_DISPLAY_ORDER,
+    DATASET_LABELS,
+)
 from src.db.repository import load_import_logs
 from src.ingestion.loader import ingest_files
+from src.ingestion.master_service import CsvOverwriteDiff, detect_master_csv_overwrite_diffs
 from src.ingestion.validators import detect_dataset_type, read_raw_csv
 from src.ui.components import (
     clear_data_cache,
@@ -61,19 +67,30 @@ def _extract_preview_date_range(raw_df: pd.DataFrame) -> str:
     return "—"
 
 
-def render_page_import() -> None:
+def render_page_import(
+    on_go_master: Callable[[], None] | None = None,
+) -> None:
     """画面 3：データ取り込み・検証画面を描画する。"""
     st.title("📥 データ取り込み・検証")
 
-    st.info(
-        "**運用手順（3 ステップ）**  \n"
-        "1. 下のエリアに更新したい CSV ファイル（1〜4 種類まとめて可）をドラッグ＆ドロップ  \n"
-        "2. プレビューでファイル種別と対象期間を確認し、**「検証して取り込む」** ボタンをクリック（順序自動調整・日付書式自動統一・再取込でも二重計上されません）  \n"
-        "3. 表示される取り込み件数と警告（欠損日など）を確認  \n"
-        "※ 新しい講座の追加や目標値の変更は、**「④ 講座目標マスタ」CSV** を更新して取り込んでください。"
-    )
+    c_info, c_shortcut = st.columns([4, 1])
+    with c_info:
+        st.info(
+            "**運用手順（3 ステップ）**  \n"
+            "1. 下のエリアに更新したい CSV ファイル（1〜4 種類まとめて可）をドラッグ＆ドロップ  \n"
+            "2. プレビューでファイル種別と対象期間を確認し、**「検証して取り込む」** ボタンをクリック（順序自動調整・日付書式自動統一・再取込でも二重計上されません）  \n"
+            "3. 表示される取り込み件数と警告（欠損日など）を確認  \n"
+            "※ 新しい講座の追加や目標値の変更は、左メニューの **「⚙️ 講座・目標管理」** からコード・CSV 編集なしで直接行えます（古い講座目標マスタ CSV を再取込すると画面での変更が上書きされるためご注意ください）。"
+        )
+    with c_shortcut:
+        if on_go_master is not None:
+            if st.button("⚙️ 講座・目標管理を開く", width="stretch", key="import_go_master_btn"):
+                on_go_master()
+                st.rerun()
 
     db_path = get_active_db_path()
+    sidebar_ctx = load_sidebar_context_cached(str(db_path))
+    current_master_df: pd.DataFrame = sidebar_ctx["master"]  # type: ignore[assignment]
 
     # カード 1：CSV アップロード・検証取り込み
     with st.container(border=True, key="card_import_upload"):
@@ -85,6 +102,7 @@ def render_page_import() -> None:
         )
 
         staged_payloads: list[tuple[str, bytes]] = []
+        overwrite_warnings: list[tuple[str, list[CsvOverwriteDiff]]] = []
         if uploaded_files:
             preview_rows = []
             for uf in uploaded_files:
@@ -95,6 +113,10 @@ def render_page_import() -> None:
                     detected = detect_dataset_type(list(raw_df.columns), uf.name)
                     row_cnt = f"{len(raw_df):,} 行"
                     date_rng = _extract_preview_date_range(raw_df)
+                    if detected == DATASET_COURSE_MASTER and not current_master_df.empty:
+                        ov_diffs = detect_master_csv_overwrite_diffs(raw_df, current_master_df)
+                        if ov_diffs:
+                            overwrite_warnings.append((uf.name, ov_diffs))
                 except Exception:
                     detected = None
                     row_cnt = "読込エラー"
@@ -109,6 +131,24 @@ def render_page_import() -> None:
                 )
             st.caption("選択されたファイルの確認（まだデータへ反映されていません）:")
             st.dataframe(pd.DataFrame(preview_rows), width="stretch", hide_index=True)
+
+            for fname, ov_diffs in overwrite_warnings:
+                sample_lines = []
+                for item in ov_diffs[:5]:
+                    fld_txt = ", ".join(
+                        f"{d.field_label} {d.before_display} → {d.after_display}"
+                        for d in item.changed_fields[:3]
+                    )
+                    sample_lines.append(f"- `{item.term_id}`（{item.course_name}）: {fld_txt}")
+                more_txt = (
+                    f"\n- …ほか {len(ov_diffs) - 5} 件" if len(ov_diffs) > 5 else ""
+                )
+                st.warning(
+                    f"**⚠️ 上書き確認（{fname}）**: 現在の登録内容から値が上書き変更される募集回が "
+                    f"**{len(ov_diffs)} 件** あります。「⚙️ 講座・目標管理」で変更した値を古い CSV で戻してしまわないかご確認ください。\n"
+                    + "\n".join(sample_lines)
+                    + more_txt
+                )
 
         run_import = st.button(
             "✅ 検証して取り込む",
