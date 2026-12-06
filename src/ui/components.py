@@ -24,6 +24,7 @@ from src.analytics.constants import (
     BADGE_GA4,
     BADGE_MEASUREMENT_RATE,
     BADGE_REFERENCE_BENCHMARK,
+    BADGE_REFERENCE_CROSS_COURSE,
     BADGE_REFERENCE_CURVE,
     BADGE_REFERENCE_LINEAR,
     GRANULARITY_ROLLING_7D,
@@ -39,6 +40,11 @@ from src.analytics.constants import (
 )
 from src.analytics.funnel import find_completed_terms, find_previous_term
 from src.analytics.progress import ReferenceCurveModel, compute_term_progress_table
+from src.analytics.term_comparison import (
+    TermComparisonResult,
+    build_term_comparison,
+    list_previous_terms,
+)
 from src.db.repository import (
     get_database_summary,
     load_ads_daily,
@@ -71,6 +77,7 @@ BADGE_STYLES: dict[str, tuple[str, str, str]] = {
     BADGE_REFERENCE_CURVE: ("#475569", "#ffffff", "1px dashed #64748b"),
     BADGE_REFERENCE_LINEAR: ("#475569", "#ffffff", "1px dashed #64748b"),
     BADGE_REFERENCE_BENCHMARK: ("#475569", "#ffffff", "1px dashed #64748b"),
+    BADGE_REFERENCE_CROSS_COURSE: ("#475569", "#ffffff", "1px dashed #64748b"),
     BADGE_ESTIMATE: ("#475569", "#ffffff", "1px dashed #475569"),
 }
 
@@ -657,6 +664,127 @@ def load_funnel_auxiliary_cached(
     return _load_funnel_auxiliary_impl(
         db_path_str,
         term_id,
+        reference_date,
+        get_db_version_token(db_path_str),
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def _load_term_comparison_impl(
+    db_path_str: str,
+    term_id: str,
+    compare_term_id: str | None,
+    reference_date: str,
+    db_version: tuple[int, int, int, int, int],
+) -> TermComparisonResult:
+    _ = db_version
+    db_path = Path(db_path_str)
+    master_df = load_course_master(db_path)
+    target_rows = master_df[master_df["term_id"] == term_id]
+    if target_rows.empty:
+        raise ValueError(f"募集回が見つかりません: {term_id}")
+    cur_row = target_rows.iloc[0]
+
+    prev_candidates = list_previous_terms(master_df, term_id)
+    prev_row: pd.Series | None = None
+    if not prev_candidates.empty:
+        if compare_term_id is not None:
+            matched = prev_candidates[prev_candidates["term_id"] == compare_term_id]
+            prev_row = matched.iloc[0] if not matched.empty else prev_candidates.iloc[0]
+        else:
+            prev_row = prev_candidates.iloc[0]
+
+    # 対象となる 1〜2 募集回のみを SQL 絞り込み取得する（100 万行でも高速）
+    target_term_rows = [cur_row] + ([prev_row] if prev_row is not None else [])
+    apps_parts: list[pd.DataFrame] = []
+    ga4_parts: list[pd.DataFrame] = []
+    ads_parts: list[pd.DataFrame] = []
+
+    for row in target_term_rows:
+        tid = str(row["term_id"])
+        lp = str(row["landing_page"])
+        rec_start = str(row["recruitment_start"])
+        rec_end = str(row["recruitment_end"])
+        eff_end = min(rec_end, reference_date)
+        if rec_start <= eff_end:
+            apps_parts.append(
+                load_applications_daily(db_path, term_id=tid, start_date=rec_start, end_date=eff_end)
+            )
+            ga4_parts.append(
+                load_ga4_daily(db_path, landing_page=lp, start_date=rec_start, end_date=eff_end)
+            )
+            # 媒体中抜け欠損判定の正確性のため、対象募集回のみ全期間の広告行を取得する
+            ads_parts.append(load_ads_daily(db_path, term_id=tid))
+
+    apps_df = (
+        pd.concat(apps_parts, ignore_index=True)
+        if apps_parts
+        else pd.DataFrame(columns=["date", "course_id", "term_id", "applications"])
+    )
+    ga4_df = (
+        pd.concat(ga4_parts, ignore_index=True).drop_duplicates(
+            subset=["date", "landing_page", "channel_group"]
+        )
+        if ga4_parts
+        else pd.DataFrame(
+            columns=[
+                "date",
+                "landing_page",
+                "channel_group",
+                "sessions",
+                "total_users",
+                "new_users",
+                "engaged_sessions",
+                "form_start",
+                "application_submit",
+            ]
+        )
+    )
+    ads_df = (
+        pd.concat(ads_parts, ignore_index=True)
+        if ads_parts
+        else pd.DataFrame(
+            columns=[
+                "date",
+                "platform",
+                "campaign_name",
+                "course_id",
+                "term_id",
+                "impressions",
+                "clicks",
+                "cost_jpy",
+                "platform_conversions",
+            ]
+        )
+    )
+
+    curve_model: ReferenceCurveModel | None = None
+    if prev_row is None:
+        _, curve_model = load_progress_analysis_cached(db_path_str, reference_date)
+
+    return build_term_comparison(
+        master_df=master_df,
+        term_id=term_id,
+        apps_df=apps_df,
+        ga4_df=ga4_df,
+        ads_df=ads_df,
+        reference_date=reference_date,
+        curve_model=curve_model,
+        compare_term_id=str(prev_row["term_id"]) if prev_row is not None else None,
+    )
+
+
+def load_term_comparison_cached(
+    db_path_str: str,
+    term_id: str,
+    compare_term_id: str | None,
+    reference_date: str,
+) -> TermComparisonResult:
+    """画面 4（R-3 前回募集比較）向けに対象 1〜2 募集回のみ SQL 取得し、世代付きキャッシュ算出する。"""
+    return _load_term_comparison_impl(
+        db_path_str,
+        term_id,
+        compare_term_id,
         reference_date,
         get_db_version_token(db_path_str),
     )

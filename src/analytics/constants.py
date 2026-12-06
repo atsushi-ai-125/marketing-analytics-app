@@ -98,11 +98,27 @@ BADGE_REFERENCE_LINEAR = "【参考基準：線形ペース（暫定）】"
 BADGE_MEASUREMENT_RATE = "【参考：GA4計測率】"
 BADGE_ESTIMATE = "【推定値】"
 BADGE_REFERENCE_BENCHMARK = "【参考基準：過去募集回】"
+BADGE_REFERENCE_CROSS_COURSE = "【参考値：他講座】"
 
 # R-1 ファネル分析しきい値（Opus クロスレビュー合意・2026-12-06）
 FUNNEL_BENCHMARK_FLAT_THRESHOLD_PT: float = 0.02  # ±2.0pt 未満は「同水準」扱い
 FUNNEL_MIN_DENOMINATOR_POINT: int = 10  # 時系列ポイントの低母数ノイズ警告しきい値
 FUNNEL_MIN_BENCHMARK_DENOMINATOR: int = 30  # ベンチマーク比較の最低母数
+
+# R-3 前回募集比較の軸・指標定数
+COMPARE_AXIS_DAYS = "elapsed_days"
+COMPARE_AXIS_RATIO = "elapsed_ratio"
+COMPARE_AXIS_LABELS: dict[str, str] = {
+    COMPARE_AXIS_DAYS: "経過日数（Day 1〜N）",
+    COMPARE_AXIS_RATIO: "経過割合（0%〜100%）",
+}
+
+COMPARE_METRIC_APPS = "applications"
+COMPARE_METRIC_ACHIEVEMENT = "achievement_rate"
+COMPARE_METRIC_LABELS: dict[str, str] = {
+    COMPARE_METRIC_APPS: "累積申込数（件）",
+    COMPARE_METRIC_ACHIEVEMENT: "目標達成率（%）",
+}
 
 # 欠損・算出不可・対象外の共通表記
 LABEL_MISSING = "欠損（—）"

@@ -176,6 +176,7 @@ def _render_active_comparison_chart(
 def render_page_progress(
     on_go_import: Callable[[], None],
     on_open_dashboard: Callable[[str], None],
+    on_open_comparison: Callable[[str], None] | None = None,
 ) -> None:
     """画面 1：目標進捗一覧を描画する。"""
     st.title("📊 目標進捗・ギャップ一覧")
@@ -295,8 +296,12 @@ def render_page_progress(
                 "※ 申込は募集開始直後と締切直前に伸びる U 字型推移のため、「順調」な講座でも中盤では直近 7 日平均が必要日次ペースを下回ることがあります。"
             )
 
-            # 画面 2（チャネル別ダッシュボード）へのワンクリック遷移導線
-            col_sel, col_btn = st.columns([3, 2])
+            # 画面 2（チャネル別ダッシュボード）・画面 4（前回募集比較）へのワンクリック遷移導線
+            if on_open_comparison is not None:
+                col_sel, col_btn_dash, col_btn_cmp = st.columns([2.6, 1.7, 1.7])
+            else:
+                col_sel, col_btn_dash = st.columns([3, 2])
+                col_btn_cmp = None
             all_term_options = [
                 f"{r.course_name} ({r.term_id}) [{fmt_status_badge(str(r.status))}]"
                 for r in progress_df.itertuples(index=False)
@@ -310,11 +315,17 @@ def render_page_progress(
                     index=0,
                     key="progress_drilldown_select",
                 )
-            with col_btn:
+            with col_btn_dash:
                 st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-                if st.button("📈 選択講座の詳細推移を見る →", type="primary", width="stretch"):
+                if st.button("📈 詳細推移 →", type="primary", width="stretch"):
                     on_open_dashboard(all_term_ids[chosen_idx])
                     st.rerun()
+            if col_btn_cmp is not None and on_open_comparison is not None:
+                with col_btn_cmp:
+                    st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
+                    if st.button("🔁 前回比較 →", width="stretch"):
+                        on_open_comparison(all_term_ids[chosen_idx])
+                        st.rerun()
 
             _render_active_comparison_chart(active_df, curve_model)
 
