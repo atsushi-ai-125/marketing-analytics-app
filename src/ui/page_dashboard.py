@@ -61,7 +61,10 @@ from src.ui.components import (
     load_dashboard_analysis_cached,
     load_sidebar_context_cached,
     load_term_filter_meta_cached,
+    render_conclusion_banner,
     render_empty_db_guide,
+    render_page_guide,
+    render_section_footer,
     render_section_header,
     sanitize_date_range_state,
     save_shared_channels,
@@ -214,6 +217,16 @@ def render_page_dashboard(
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
         return
+
+    render_page_guide(
+        summary="講座ごとの確定申込数・チャネル別推移・広告コスパ（CPA）を 1 画面で確認するダッシュボードです。",
+        steps=[
+            ("1. 講座全体の成績", "確定申込数と全体 CVR"),
+            ("2. 直近の変化", "直近 7 日で悪化した指標の有無"),
+            ("3. チャネル別の推移", "流入数と 3 段階申込率"),
+            ("4. 広告コスパ (CPA)", "広告 1 件獲得あたりの費用"),
+        ],
+    )
 
     master_df: pd.DataFrame = ctx["master"]  # type: ignore[assignment]
     ref_date = str(summary["reference_date"])
@@ -430,12 +443,8 @@ def render_page_dashboard(
             )
 
         render_section_header(
-            title=f"セクション A：講座全体サマリー（{course_name} / {selected_term_id}｜{period_label}｜全チャネル合計）",
+            title=f"1. 講座全体の成績（{course_name} / {selected_term_id}｜{period_label}｜全チャネル合計）",
             badges=[BADGE_ACTUAL, BADGE_ACTUAL_X_GA4, BADGE_AD_ACTUAL],
-            note=(
-                "本セクションの申込数・全体 CVR は「申込システム確定実数」ベースです（選択期間・全チャネル合計／下のチャネル絞込対象外）。"
-                "セクション B（GA4 計測値）とはデータ元が異なるため分離表示しています。"
-            ),
             box_variant="actual",
         )
 
@@ -450,10 +459,15 @@ def render_page_dashboard(
             apps_display,
             help="申込システムの確定実数（真値）。申込 CSV 未登録の場合は未取得（—）と表示します。",
         )
+        sess_display = (
+            fmt_int(res.overall.total_sessions)
+            if res.overall.has_ga4_data
+            else "未取得（—）"
+        )
         k2.metric(
-            "合計セッション",
-            fmt_int(res.overall.total_sessions),
-            help="選択期間・全流入チャネル合計の GA4 セッション数（LP 到達）。",
+            "合計セッション【GA4】",
+            sess_display,
+            help="選択期間・全流入チャネル合計の GA4 セッション数（LP 到達）。GA4 未取得の場合は未取得（—）と表示します。",
         )
         k3.metric(
             "全体実申込 CVR",
@@ -486,9 +500,19 @@ def render_page_dashboard(
         if res.overall.actual_applications is None:
             notes_a.append("⚠️ 選択期間の申込実績 CSV が未登録のため、実申込数・全体実申込 CVR・GA4 計測率は算出していません。")
         elif res.overall.date_mismatch_days > 0:
+            if res.overall.includes_out_of_period:
+                notes_a.append(
+                    f"⚠️ GA4 と申込の対象日ズレ（{res.overall.date_mismatch_days} 日）を除外し、"
+                    f"全体実申込 CVR は募集期間外セッションも含む整合集合、GA4 計測率は共通 {res.overall.common_days} 日分で算出しています。"
+                )
+            else:
+                notes_a.append(
+                    f"⚠️ GA4 と申込実績で対象日が一致しない日が {res.overall.date_mismatch_days} 日あるため、"
+                    f"全体実申込 CVR・GA4 計測率は両データ共通 {res.overall.common_days} 日分で算出しています。"
+                )
+        elif res.overall.includes_out_of_period:
             notes_a.append(
-                f"⚠️ GA4 と申込実績で対象日が一致しない日が {res.overall.date_mismatch_days} 日あるため、"
-                f"全体実申込 CVR・GA4 計測率は両データ共通 {res.overall.common_days} 日分で算出しています。"
+                "ℹ️ 募集期間外を含む選択のため、全体実申込 CVR の分母には期間外セッション（申込 0 件前提）も含んでいます（GA4 計測率は共通日ベース）。"
             )
         if res.overall.total_ad_cost_jpy is None:
             notes_a.append("⚠️ 選択期間は広告データ欠損・未登録のため、総広告費は 0 補完せず「欠損（—）」としています。")
@@ -501,7 +525,15 @@ def render_page_dashboard(
             notes_a.append(
                 "ℹ️ 短期間では計測タイミングのズレにより GA4 計測率が 100% を超える場合があります。"
             )
-        st.caption("  \n".join(notes_a))
+        render_section_footer(
+            short_note="  \n".join(notes_a),
+            popover_label="❓ 補足・定義",
+            popover_md=(
+                "- **データ元の分離**：本セクションの申込数・全体 CVR は申込システム確定実数（真値）ベース、下のチャネル別セクションは GA4 計測値ベースです（混同防止のため分離表示）。\n"
+                "- **全チャネル合計固定**：下の「③ 流入チャネルで絞り込み」を変更しても、講座全体の確定成績としてここは変動しません。\n"
+                "- **GA4 計測率**：Cookie 同意等の影響で、通常は 85〜92% 程度になります（週次内訳は下の折りたたみ参照）。"
+            ),
+        )
 
         _render_weekly_measurement_expander(res.overall.weekly_measurement_df)
 
@@ -583,17 +615,40 @@ def _render_change_highlights(
         selected_channels=selected_channels,
     )
     render_section_header(
-        title=f"変化の当たり付け（{hl.comparison_label}｜{course_name}・選択チャネル基準）",
+        title=f"2. 直近の変化チェック（{hl.comparison_label}｜{course_name}）",
         badges=[BADGE_GA4, BADGE_CPA_GA4],
-        note=(
-            f"比較期間：{hl.recent_range} vs {hl.prev_range}。"
-            "すべての率は期間合計分子 ÷ 期間合計分母、CPA は欠損日両側除外で算出しています。"
-        ),
         box_variant="ga4",
     )
     if not hl.available:
         st.caption(hl.headline_note)
         return
+
+    comparable_map = [
+        ("セッション", hl.sessions_change_pct is not None),
+        ("①遷移率", hl.form_start_rate_diff_pt is not None),
+        ("②完了率", hl.submit_completion_rate_diff_pt is not None),
+        ("有料CPA", hl.paid_cpa_change_pct is not None),
+    ]
+    comp_ok_names = [name for name, ok in comparable_map if ok]
+    comp_na_names = [name for name, ok in comparable_map if not ok]
+    scope_suffix = (
+        f"（比較済み：{'・'.join(comp_ok_names)} ／ 比較不可・対象外：{'・'.join(comp_na_names)}）"
+        if comp_na_names
+        else ""
+    )
+
+    if hl.headline_note.startswith("注目ポイント："):
+        render_conclusion_banner(
+            level="warning",
+            headline=f"🟡 {hl.headline_note}",
+            detail=f"比較期間：{hl.recent_range} vs {hl.prev_range}{scope_suffix}",
+        )
+    else:
+        render_conclusion_banner(
+            level="ok",
+            headline=f"🟢 {hl.comparison_label}の比較可能指標で大きな悪化サインは検知されていません",
+            detail=f"比較期間：{hl.recent_range} vs {hl.prev_range}{scope_suffix}",
+        )
 
     h1, h2, h3, h4 = st.columns(4)
     sess_delta = (
@@ -636,10 +691,14 @@ def _render_change_highlights(
         help=f"比較元（{hl.prev_range}）：{fmt_jpy(hl.prev_paid_cpa, LABEL_NOT_CALCULABLE)}（上昇は悪化・低下は改善）",
     )
 
-    if hl.headline_note.startswith("注目ポイント："):
-        st.warning(f"🔎 {hl.headline_note}")
-    else:
-        st.caption(f"ℹ️ {hl.headline_note}")
+    render_section_footer(
+        short_note=f"比較期間：{hl.recent_range} vs {hl.prev_range}｜率は合計分子÷合計分母、CPA は欠損日両側除外",
+        popover_label="❓ 判定基準",
+        popover_md=(
+            "- **注目ポイントの目安**：②申込完了率 -3.0pt 以下、①フォーム遷移率 -2.0pt 以下、有料 CPA +20% 以上、日次セッション -15% 以下の変化を自動ハイライトします。\n"
+            "- **注意点**：直近 7 日間と直前 7 日間の比較のため、募集期間の中盤に起きた過去イベントは下の 7 日ローリンググラフで確認します。"
+        ),
+    )
 
 
 def _render_section_b(
@@ -655,13 +714,8 @@ def _render_section_b(
     片方の操作時にもう片方のグラフを再描画しない設計とする。
     """
     render_section_header(
-        title=f"セクション B：流入チャネル別 アクセス・3 段階 CVR 推移（{course_name}｜{period_label}）",
+        title=f"3. 流入チャネル別のアクセスと申込率（{course_name}｜{period_label}）",
         badges=[BADGE_GA4],
-        note=(
-            "本セクションの申込数・CVR はすべて GA4 計測値です。"
-            "Cookie 同意や計測漏れにより申込システム実数より約 9〜14% 少なく出ます。"
-            "セクション A の「全体実申込 CVR」とは混同せず、チャネル間の比較や段階別の離脱特定にご利用ください。"
-        ),
         box_variant="ga4",
     )
 
@@ -730,6 +784,16 @@ def _render_section_b(
     st.dataframe(ch_tbl, width="stretch", hide_index=True)
 
     _render_channel_daily_expander_fragment(res.channel_daily_df)
+
+    render_section_footer(
+        short_note="本セクションの申込数・CVR はすべて GA4 計測値（申込システム実数より約 9〜14% 少）／ 率は対象窓の合計分子÷合計分母",
+        popover_label="❓ 補足・定義",
+        popover_md=(
+            "- **1. 講座全体の成績との違い**：上の全体成績は申込システム確定実数ベース、ここは GA4 計測値ベースです（チャネル別比較・段階別離脱の特定用）。\n"
+            "- **3 段階の定義**：①フォーム遷移率＝`form_start ÷ sessions` ／ ②申込完了率＝`application_submit ÷ form_start` ／ ③全体CVR＝`application_submit ÷ sessions`。\n"
+            "- **単純平均の禁止**：期間集計・週次・7 日ローリングはいずれも対象窓の合計同士で除算しています。"
+        ),
+    )
 
     with st.expander("📘 CVR 2 系統の定義・使い分けリファレンス", expanded=False):
         st.markdown(
@@ -984,10 +1048,10 @@ def _render_section_b_cvr_fragment(
             line_color="#475569",
             line_width=1.5,
             annotation_text=f"期間平均 {avg_pct:.1f}%",
-            annotation_position="top left",
+            annotation_position="top right",
             annotation_font_color="#334155",
             annotation_font_size=11,
-            annotation_bgcolor="rgba(255, 255, 255, 0.85)",
+            annotation_bgcolor="rgba(255, 255, 255, 0.88)",
         )
 
     fig_cvr.update_layout(
@@ -1071,12 +1135,8 @@ def _render_section_c_fragment(
 ) -> None:
     """セクション C：広告 CPA 分析（主指標：チャネル別 ／ 補助指標：媒体別・部分再描画）。"""
     render_section_header(
-        title=f"セクション C：広告 CPA（1 件あたり獲得単価）分析（{course_name}｜{period_label}）",
+        title=f"4. 広告の獲得コスト効率：CPA（{course_name}｜{period_label}）",
         badges=[BADGE_CPA_GA4, BADGE_CPA_PLATFORM],
-        note=(
-            "広告費がかからない自然流入チャネル（Organic Search / Organic Social / Direct / Referral / Unassigned）では "
-            "CPA を算出せず「対象外（—）」とします。主指標（GA4 本申込ベース）と補助指標（媒体申告 CV ベース）をタブで分離表示しています（どちらも上のチャネル絞込・表示粒度に連動）。"
-        ),
         box_variant="cpa",
     )
 
@@ -1394,3 +1454,14 @@ def _render_section_c_fragment(
                         }
                     )
                     st.dataframe(plat_d_tbl, width="stretch", hide_index=True)
+
+    render_section_footer(
+        short_note="非広告チャネルは CPA 対象外（—）／ 欠損日は分子・分母の両側除外（0 補完なし）",
+        popover_label="❓ CPA 補足",
+        popover_md=(
+            "- **CPA の見方**：1 件の申込獲得にかかった広告費です。**低いほど効率が良く、高いほど悪化**を示します。\n"
+            "- **主指標（GA4 本申込ベース）**：Paid Search（Google広告）／ Paid Social（Meta+X広告）。媒体間の重複カウントを避けて比較できます。\n"
+            "- **補助指標（媒体申告 CV ベース）**：Google広告 / Meta広告 / X広告。GA4 で分離できない Meta vs X の比較に使います（媒体重複によりやや安めに出ます）。\n"
+            "- **非広告チャネル**：Organic Search / Organic Social / Direct / Referral / Unassigned は広告費が発生しないため「対象外（—）」とします。"
+        ),
+    )

@@ -39,6 +39,8 @@ from src.ui.components import (
     load_progress_analysis_cached,
     load_sidebar_context_cached,
     render_empty_db_guide,
+    render_page_guide,
+    render_section_footer,
     render_section_header,
 )
 
@@ -161,14 +163,14 @@ def _render_active_comparison_chart(
     )
     fig.update_layout(
         barmode="group",
-        title=chart_title,
+        title=dict(text=chart_title, x=0.0, xanchor="left"),
         yaxis_title="達成率 (%)",
-        yaxis_range=[0, max(max(valid_vals, default=100.0) * 1.25, 100.0)],
-        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-        height=340,
-        margin=dict(t=60, b=30, l=40, r=20),
+        yaxis_range=[0, max(max(valid_vals, default=100.0) * 1.28, 108.0)],
+        legend=dict(orientation="h", yanchor="top", y=-0.16, xanchor="center", x=0.5),
+        height=350,
+        margin=dict(t=48, b=62, l=45, r=20),
     )
-    st.plotly_chart(fig, width="stretch")
+    st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
 
 
 def render_page_progress(
@@ -184,6 +186,15 @@ def render_page_progress(
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
         return
+
+    render_page_guide(
+        summary="募集中の全講座から、目標に対して遅れている講座をいち早く見つけるトップ画面です。",
+        steps=[
+            ("1. 全体の状況", "遅れ・要注意・順調の講座数"),
+            ("2. 今すぐ確認すべき講座", "遅れ講座のハイライトと詳細画面への移動"),
+            ("3. 終了済み講座・判定根拠", "過去実績とペース判定の計算式"),
+        ],
+    )
 
     ref_date = str(summary["reference_date"])
     progress_df, curve_model = load_progress_analysis_cached(str(db_path), ref_date)
@@ -216,7 +227,7 @@ def render_page_progress(
         )
 
         c1.metric("募集中講座数", f"{len(active_df)} 講座")
-        c2.metric("🔴 遅れ（要優先確認）", f"{delayed_cnt} 講座")
+        c2.metric("🔴 遅れ（最優先）", f"{delayed_cnt} 講座")
         c3.metric("🟡 要注意", f"{warning_cnt} 講座")
         c4.metric("🟢 順調", f"{ontrack_cnt} 講座")
         if unjudged_cnt > 0:
@@ -235,9 +246,8 @@ def render_page_progress(
     )
     with st.container(border=True, key="card_progress_active"):
         render_section_header(
-            title=f"募集中講座の進捗状況（遅れ優先表示｜基準日 {ref_date}）",
+            title=f"1. 今すぐ対応が必要な講座（募集中・遅れ優先表示｜基準日 {ref_date}）",
             badges=[BADGE_ACTUAL, ref_badge, BADGE_AD_ACTUAL],
-            note=sec_note,
             box_variant="actual",
         )
 
@@ -307,6 +317,16 @@ def render_page_progress(
                     st.rerun()
 
             _render_active_comparison_chart(active_df, curve_model)
+
+            render_section_footer(
+                short_note=sec_note,
+                popover_label="❓ 判定の補足",
+                popover_md=(
+                    "- **色の意味**：🔴 遅れ（参考基準比 -10% 超）／ 🟡 要注意（-5%〜-10%）／ 🟢 順調（-5% 以内）。\n"
+                    "- **U 字型推移の注意**：申込は開始直後と締切直前に伸びるため、順調な講座でも中盤では直近 7 日平均が必要日次ペースを下回ることがあります。\n"
+                    "- **次のアクション**：遅れている講座を選択して「📈 選択講座の詳細推移を見る」またはサイドバーの「🔍 ファネル分析」へ進み、人数不足・申込率低下・CPA 高騰のいずれが原因かを切り分けます。"
+                ),
+            )
 
     # 募集終了・募集前講座一覧（遅延描画＋部分再描画で初回表示の転送量を削減）
     _render_finished_terms_expander(finished_df)

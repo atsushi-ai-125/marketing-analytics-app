@@ -68,7 +68,10 @@ from src.ui.components import (
     load_term_filter_meta_cached,
     parse_date_range_selection,
     render_badge_html,
+    render_conclusion_banner,
     render_empty_db_guide,
+    render_page_guide,
+    render_section_footer,
     render_section_header,
     sanitize_date_range_state,
     save_shared_channels,
@@ -96,14 +99,10 @@ def _render_layer1_overall_funnel(
     period_label: str,
     excluded_overlap_days: int = 0,
 ) -> None:
-    """第 1 層：全体ファネル診断（3 段階ファネル図 ＋ 第 3 段実測突合 ＋ 量の視点）。"""
+    """第 1 層：全体の状況（人数不足か、申込率の低下か？）。"""
     render_section_header(
-        title=f"第 1 層：全体ファネル診断・実測突合・入口ボリューム（{course_name} / {res.overall.term_id}｜{period_label}｜全チャネル合計）",
+        title=f"1. 全体の状況：人数不足か、申込率の低下か？（{course_name} / {res.overall.term_id}｜{period_label}）",
         badges=[BADGE_GA4, BADGE_ACTUAL, BADGE_ACTUAL_X_GA4, BADGE_ESTIMATE],
-        note=(
-            "左は全チャネル合計の GA4 3 段階ファネル、右は第 3 段の本申込に関する申込システム実数との突合枠です（別軸分離）。"
-            "「未遷移数（差分・概算）」はセッション数とイベント回数の差であり、厳密な人数・セッション離脱数ではありません。"
-        ),
         box_variant="actual",
     )
 
@@ -129,48 +128,47 @@ def _render_layer1_overall_funnel(
         elif tot_s <= 0:
             st.info("選択期間の GA4 セッション数は 0 件です。")
         else:
-            # 下から上へ並べる横棒階段グラフ＋全段バー外（濃色テキスト）配置により、
-            # 2段目(約20%)・3段目(約4%)の細いバーでも白文字はみ出しを起こさず静止画で 100% 読める設計
+            # 1段目（最長バー）はバー内配置、2・3段目はバー外濃色＋短文ラベルに統一し、
+            # 画面幅にかかわらず描画領域からの文字切れ・白文字はみ出しを完全に防止する。
+            # 色は落ち着いた濃紺〜スレート濃淡とし、赤・黄の状態色と競合させない。
             stage_labels = [
                 "③ GA4 本申込",
                 "② フォーム遷移",
-                "① LP 到達（セッション）",
+                "① LP 到達",
             ]
             stage_values = [tot_a, tot_f, tot_s]
-            stage_texts = [
-                (
-                    f" {tot_a:,} 件｜②完了率 {fmt_pct(r_comp, 1, LABEL_NOT_CALCULABLE)}"
-                    f"｜全体CVR {fmt_pct(r_tot, 2, LABEL_NOT_CALCULABLE)}"
-                    f"（フォーム未遷移 {un_form:,}）"
-                ),
-                (
-                    f" {tot_f:,} 件｜①遷移率 {fmt_pct(r_form, 1, LABEL_NOT_CALCULABLE)}"
-                    f"（LP未遷移 {un_lp:,}）"
-                ),
-                f" {tot_s:,} 件（基準 100.0%）",
-            ]
             max_x = max(stage_values) if stage_values else 1
+            text_positions = [
+                "inside" if v >= max_x * 0.65 else "outside" for v in stage_values
+            ]
+            stage_texts = [
+                f" {tot_a:,} 件（②完了率 {fmt_pct(r_comp, 1, LABEL_NOT_CALCULABLE)}｜全体 {fmt_pct(r_tot, 2, LABEL_NOT_CALCULABLE)}）",
+                f" {tot_f:,} 件（①遷移率 {fmt_pct(r_form, 1, LABEL_NOT_CALCULABLE)}）",
+                f"{tot_s:,} 件（基準 100%）",
+            ]
             fig_f = go.Figure(
                 go.Bar(
                     y=stage_labels,
                     x=stage_values,
                     orientation="h",
                     text=stage_texts,
-                    textposition="outside",
-                    textfont=dict(size=12, color="#0f172a"),
+                    textposition=text_positions,
+                    insidetextanchor="end",
+                    insidetextfont=dict(size=12, color="#ffffff"),
+                    outsidetextfont=dict(size=12, color="#0f172a"),
                     cliponaxis=False,
                     marker=dict(
-                        color=["#0f766e", "#0d9488", "#1d4ed8"],
+                        color=["#475569", "#334155", "#1e293b"],
                         line=dict(width=1, color="#ffffff"),
                     ),
                     hovertemplate="%{y}<br>件数: %{x:,}<extra></extra>",
                 )
             )
             fig_f.update_layout(
-                height=290,
-                margin=dict(t=12, b=24, l=10, r=30),
+                height=260,
+                margin=dict(t=8, b=24, l=10, r=24),
                 xaxis=dict(
-                    range=[0, max_x * 1.72],
+                    range=[0, max_x * 1.15],
                     showgrid=True,
                     gridcolor="#e2e8f0",
                     title="件数（GA4）",
@@ -179,6 +177,9 @@ def _render_layer1_overall_funnel(
                 showlegend=False,
             )
             st.plotly_chart(fig_f, width="stretch", config={"displaylogo": False})
+            st.caption(
+                f"未遷移数（差分・概算）：LP→フォーム **{un_lp:,}** ／ フォーム→本申込 **{un_form:,}**"
+            )
             if un_lp < 0 or un_form < 0:
                 st.warning(
                     "⚠️ 選択期間に `form_start > sessions` または `application_submit > form_start` の不整合行が含まれています。"
@@ -199,7 +200,7 @@ def _render_layer1_overall_funnel(
         ga4_sub_disp = fmt_int(tot_a) if has_ga4 else "未取得（—）"
         m1, m2 = st.columns(2)
         m1.metric(
-            "申込システム実数【実測】",
+            "申込実数【実測】",
             apps_disp,
             help="Omnicampus 申込システムの確定実数（真値）。募集期間内で行が無い場合は 0 補完せず未取得（—）とします。",
         )
@@ -228,7 +229,7 @@ def _render_layer1_overall_funnel(
         )
 
         st.metric(
-            "全体 実申込 ÷ フォーム遷移数【実測×GA4複合】",
+            "実申込 ÷ フォーム遷移数【実測×GA4】",
             fmt_pct(res.overall.overall_actual_per_form_start_rate, 1, LABEL_NOT_CALCULABLE),
             help=(
                 f"計算式：申込システム実数 ÷ GA4 合計フォーム遷移数（両ソース共通 {res.overall.common_days} 日ベース"
@@ -242,20 +243,19 @@ def _render_layer1_overall_funnel(
             else ""
         )
         st.caption(
-            f"同対象日（共通 {res.overall.common_days} 日{mismatch_note}）の GA4 ②申込完了率は "
-            f"**{fmt_pct(res.overall.common_ga4_submit_completion_rate, 1, LABEL_NOT_CALCULABLE)}**。"
-            "両者が同時に急落していれば真のフォーム離脱、GA4 のみ急落なら計測側の異常を疑います（週次内訳は下の折りたたみで確認可能）。"
+            f"同対象日（共通 {res.overall.common_days} 日{mismatch_note}）の GA4 ②完了率：**{fmt_pct(res.overall.common_ga4_submit_completion_rate, 1, LABEL_NOT_CALCULABLE)}**"
         )
 
     # --- 入口ボリューム診断（量の視点：D-2026A 対応） ---
     st.divider()
     st.markdown(
-        f"**入口ボリューム診断（量の視点）** `{BADGE_GA4}` `{BADGE_ESTIMATE}`"
+        f"**入口ボリューム（集客人数は足りているか？）** {render_badge_html(BADGE_GA4)} {render_badge_html(BADGE_ESTIMATE)}",
+        unsafe_allow_html=True,
     )
     if volume_ctx.is_active_term:
         v1, v2, v3, v4 = st.columns(4)
         v1.metric(
-            f"直近 7 日平均セッション（取得 {volume_ctx.recent_7d_days}/7 日）",
+            f"直近7日平均（{volume_ctx.recent_7d_days}/7日）",
             fmt_float(volume_ctx.recent_7d_daily_sessions, 0, " /日", LABEL_NOT_CALCULABLE),
             help=(
                 f"終点 {volume_ctx.recent_7d_window_end} の暦日 7 日窓（全チャネル合計）における 1 日あたり GA4 セッション数。"
@@ -263,7 +263,7 @@ def _render_layer1_overall_funnel(
             ),
         )
         v2.metric(
-            "必要日次セッション数【推定値】",
+            "必要目安【推定】",
             fmt_float(
                 volume_ctx.required_daily_sessions_estimate, 0, " /日", LABEL_NOT_CALCULABLE
             ),
@@ -283,42 +283,31 @@ def _render_layer1_overall_funnel(
         if volume_ctx.daily_session_sufficiency_ratio is not None:
             suff_pct = volume_ctx.daily_session_sufficiency_ratio * 100.0
             if suff_pct < 100.0:
-                suff_delta = f"-{100.0 - suff_pct:.1f}% 不足（充足率 {suff_pct:.1f}%）"
+                suff_delta = f"-{100.0 - suff_pct:.1f}%（充足 {suff_pct:.1f}%）"
             else:
-                suff_delta = f"+{suff_pct - 100.0:.1f}% 余裕（充足率 {suff_pct:.1f}%）"
+                suff_delta = f"+{suff_pct - 100.0:.1f}%（充足 {suff_pct:.1f}%）"
         v3.metric(
-            "日次セッション過不足【推定値】",
+            "日次過不足【推定】",
             gap_txt,
             delta=suff_delta,
             delta_color="normal",
             help="直近 7 日平均セッション − 必要日次セッション数【推定値】。マイナスは入口ボリューム不足を示します。",
         )
         v4.metric(
-            f"完了回平均の日次セッション【参考値】",
+            "完了回平均【参考】",
             fmt_float(volume_ctx.completed_avg_daily_sessions, 0, " /日", LABEL_NOT_CALCULABLE),
             help=f"完了済み他募集回（{volume_ctx.completed_term_count} 回）の 1 日あたりセッション平均。他講座を含む規模の目安です。",
         )
-
         overlap_note = (
-            f" ※同一 LP の他募集回と重複する {excluded_overlap_days} 日分は混入防止のため除外しています。"
+            f"／同一 LP 重複 {excluded_overlap_days} 日除外"
             if excluded_overlap_days > 0
             else ""
         )
-        st.caption(
-            f"【推定値の算出前提】必要日次セッション数 ＝ 必要日次申込数（{fmt_float(volume_ctx.required_daily_applications, 1, ' 件/日')}）"
-            f" ÷ 募集期間全体の実申込 CVR（{fmt_pct(volume_ctx.term_overall_actual_cvr, 2)}）。"
-            f"M-3（目標進捗一覧）と連動し、全チャネル合計・基準日（{volume_ctx.recent_7d_window_end}）終点で算出しています。{overlap_note}"
+        short_l1 = (
+            f"①遷移率＝フォーム÷セッション ／ ②完了率＝GA4本申込÷フォーム ／ 未遷移＝回数差概算 ｜ "
+            f"必要日次セッション【推定】＝必要日次申込（{fmt_float(volume_ctx.required_daily_applications, 1, '件/日')}）÷ "
+            f"募集全体実申込CVR（{fmt_pct(volume_ctx.term_overall_actual_cvr, 2)}）（終点 {volume_ctx.recent_7d_window_end}{overlap_note}）"
         )
-        if (
-            volume_ctx.daily_session_sufficiency_ratio is not None
-            and volume_ctx.daily_session_sufficiency_ratio < 0.85
-        ):
-            st.warning(
-                "🔎 **入口ボリューム不足のサイン**：直近 7 日平均セッションが、現在の実申込 CVR で目標達成するために必要な"
-                f"日次セッション数【推定値】（{fmt_float(volume_ctx.required_daily_sessions_estimate, 0, ' /日')}）を"
-                f"大きく下回っています（充足率 {volume_ctx.daily_session_sufficiency_ratio * 100:.1f}%）。"
-                "転換率（①・②）が平常水準であれば、LP 改修より集客量・広告投下の拡大が優先論点になります。"
-            )
     else:
         v1, v2 = st.columns(2)
         v1.metric(
@@ -327,10 +316,22 @@ def _render_layer1_overall_funnel(
             help=f"選択期間の GA4 稼働 {volume_ctx.selected_period_active_days} 日間の 1 日あたり全チャネル合計セッション数。",
         )
         v2.metric(
-            f"完了済み他募集回の平均日次セッション【参考値】",
+            "完了済み他募集回の平均日次セッション【参考値】",
             fmt_float(volume_ctx.completed_avg_daily_sessions, 0, " /日", LABEL_NOT_CALCULABLE),
             help=f"完了済み他募集回（{volume_ctx.completed_term_count} 回）の平均日次セッション数（規模の参考目安）。",
         )
+        short_l1 = "定義：①遷移率＝フォーム遷移÷セッション ／ ②完了率＝GA4本申込÷フォーム遷移 ／ 実申込CVR＝申込実数÷合計セッション（別軸分離）"
+
+    render_section_footer(
+        short_note=short_l1,
+        popover_label="❓ 補足・定義",
+        popover_md=(
+            "- **実測 vs GA4 の使い分け**：左のファネルは GA4 計測値、右の突合枠は申込システム確定実数（真値）ベースです（混同防止のため別枠分離）。\n"
+            "- **未遷移数（差分・概算）**：GA4 のセッション数とイベント回数の差であり、厳密な人数・セッション離脱数ではありません。\n"
+            "- **真のフォーム離脱 vs GA4 計測障害**：GA4 ②完了率と「実申込÷フォーム遷移率」が同時に低下していれば真のフォーム離脱、GA4 のみ低下なら計測側の異常と判断できます（週次内訳は下の折りたたみ参照）。\n"
+            "- **入口ボリューム【推定値】**：募集中講座では M-3 の必要日次申込数と全体実申込 CVR から必要セッション数を逆算し、人数不足か率低下かを切り分けます。"
+        ),
+    )
 
     # --- 週次 実測 vs GA4 突合表（日次非表示・タグ障害と真の離脱の切り分け） ---
     with st.expander(
@@ -377,14 +378,10 @@ def _render_layer2_channel_structure_fragment(
     period_label: str,
     reference_date: str,
 ) -> None:
-    """第 2 層：チャネル別ファネル構造比較（2 軸散布図＋M-2 非重複比較テーブル）。"""
+    """第 2 層：チャネル別の特徴（どの流入元が強く、どこに余地があるか？）。"""
     render_section_header(
-        title=f"第 2 層：チャネル別 ファネル構造比較・過去ベンチマーク（{course_name}｜{period_label}）",
+        title=f"2. チャネル別の特徴：どの流入元が強く、どこに余地があるか？（{course_name}｜{period_label}）",
         badges=[BADGE_GA4, BADGE_REFERENCE_BENCHMARK],
-        note=(
-            "どのチャネルが「LP 入口（①）」に強く、「フォーム（②）」や「構成比（量 vs 獲得貢献）」にどんな特徴があるかを比較します。"
-            "期間合計ベンチマークはチャネル構造が平常かどうかの確認用です（短期障害は期間合計では埋もれるため、異常検知は下の時系列で行います）。"
-        ),
         box_variant="ga4",
     )
 
@@ -451,10 +448,9 @@ def _render_layer2_channel_structure_fragment(
         funnel_tbl["form_start_rate"].notna() & funnel_tbl["submit_completion_rate"].notna()
     ].copy()
     if not plot_df.empty:
-        st.subheader(f"チャネル別 ①フォーム遷移率 × ②申込完了率 マップ {BADGE_GA4}")
-        st.caption(
-            "横軸＝①フォーム遷移率（LP→フォーム）、縦軸＝②申込完了率（フォーム→本申込）、円の大きさ＝セッション数。"
-            "破線は選択チャネル合計の加重平均です（②のチャネル間差は比較的小さいため、象限の固定ラベルは付けず実数値で比較します）。"
+        st.markdown(
+            f"**チャネル別 ①フォーム遷移率 × ②申込完了率マップ**（円の大きさ＝セッション数） {render_badge_html(BADGE_GA4)}",
+            unsafe_allow_html=True,
         )
         max_sess = max(float(plot_df["sessions"].max()), 1.0)
         # 面積がセッション数におおむね比例するよう平方根スケール（最小 14px〜最大 46px）
@@ -544,17 +540,9 @@ def _render_layer2_channel_structure_fragment(
             )
 
     # --- 2) チャネル別ファネル比較テーブル（各段階件数＋離脱ボリューム・構成比ギャップ・ベンチマーク） ---
-    st.subheader(f"チャネル別 ファネル件数・構成比ギャップ・ベンチマーク比較表 {BADGE_GA4}")
-    if benchmark.mode != "none":
-        st.caption(
-            f"比較基準：**{benchmark.label}**（全体参考値：① {fmt_pct(benchmark.overall_form_start_rate, 1)} ／ "
-            f"② {fmt_pct(benchmark.overall_submit_completion_rate, 1)}）。"
-            f"±{FUNNEL_BENCHMARK_FLAT_THRESHOLD_PT * 100:.1f}pt 未満は「同水準」、"
-            f"分母 {FUNNEL_MIN_BENCHMARK_DENOMINATOR} 件未満は「母数不足」としています。"
-        )
-    st.caption(
-        "※件数・率はすべて GA4 計測値（GA4 未取得チャネルは「未取得（—）」）。「構成比差」＝ 本申込構成比 − セッション構成比。"
-        "「未遷移（概算）」は GA4 イベント回数との差であり厳密なセッション離脱数ではありません。"
+    st.markdown(
+        f"**チャネル別 ファネル件数・構成比・過去比較表** {render_badge_html(BADGE_GA4)}",
+        unsafe_allow_html=True,
     )
 
     def _fmt_ga4_count(val: object, has_data: bool) -> str:
@@ -602,6 +590,22 @@ def _render_layer2_channel_structure_fragment(
 
     st.dataframe(pd.DataFrame(disp_cols), width="stretch", hide_index=True)
 
+    bench_short = (
+        f"比較基準：{benchmark.label}（全体参考 ①{fmt_pct(benchmark.overall_form_start_rate, 1)} / ②{fmt_pct(benchmark.overall_submit_completion_rate, 1)}）｜"
+        if benchmark.mode != "none"
+        else ""
+    )
+    render_section_footer(
+        short_note=f"{bench_short}全件数・率は GA4 計測値（未取得は「未取得（—）」）／ 構成比差＝申込比−流入比",
+        popover_label="❓ 補足・定義",
+        popover_md=(
+            "- **散布図の見方**：右に行くほど LP→フォーム遷移率（①）が高く、上に行くほどフォーム→申込完了率（②）が高いチャネルです。破線は選択チャネル合計の平均です。\n"
+            "- **構成比差**：プラスは「流入の割に申込貢献が高い効率的なチャネル」、マイナスは「流入は多いが申込率が相対的に低いチャネル」を示します。\n"
+            f"- **過去ベンチマーク**：期間合計の構造が平常かどうかの確認用です（短期障害は期間合計では埋もれるため、下の「3. 時期別の変化」で確認します）。±{FUNNEL_BENCHMARK_FLAT_THRESHOLD_PT * 100:.1f}pt 未満は「同水準」、分母 {FUNNEL_MIN_BENCHMARK_DENOMINATOR} 件未満は「母数不足」とします。\n"
+            "- **未遷移（概算）**：GA4 イベント回数との差であり、厳密な人数・セッション離脱数ではありません。"
+        ),
+    )
+
 
 @st.fragment
 def _render_layer3_dual_timeseries_fragment(
@@ -613,14 +617,10 @@ def _render_layer3_dual_timeseries_fragment(
     course_name: str,
     period_label: str,
 ) -> None:
-    """第 3 層：段階別転換率の上下 2 段連動時系列（1 figure サブプロット）。"""
+    """第 3 層：時期別の変化（いつ・どの段階で悪化したか？）。"""
     render_section_header(
-        title=f"第 3 層：段階別 転換率の上下 2 段連動推移（{course_name}｜{period_label}）",
+        title=f"3. 時期別の変化：いつ・どの段階で悪化したか？（{course_name}｜{period_label}）",
         badges=[BADGE_GA4],
-        note=(
-            "上段（①フォーム遷移率）と下段（②申込完了率）を同一時間軸で上下に並べています。"
-            "「どちらの段階が落ちたか」に加え、個別チャネル線から「全チャネル共通か・単一チャネルか（構成比変化か）」を切り分けられます。"
-        ),
         box_variant="ga4",
     )
 
@@ -872,7 +872,7 @@ def _render_layer3_dual_timeseries_fragment(
                     col=1,
                 )
 
-        # 4) 期間平均水平点線（静的ラベル付き）
+        # 4) 期間平均水平点線（右寄せ背景付きラベルで左端データ線始点との接触を回避）
         avg_val = period_avg.get(rate_col)
         if avg_val is not None:
             avg_pct = avg_val * 100.0
@@ -882,10 +882,10 @@ def _render_layer3_dual_timeseries_fragment(
                 line_color="#475569",
                 line_width=1.4,
                 annotation_text=f"期間平均 {avg_pct:.1f}%",
-                annotation_position="top left",
+                annotation_position="top right",
                 annotation_font_color="#334155",
                 annotation_font_size=11,
-                annotation_bgcolor="rgba(255,255,255,0.85)",
+                annotation_bgcolor="rgba(255,255,255,0.88)",
                 row=row_idx,
                 col=1,
             )
@@ -912,18 +912,21 @@ def _render_layer3_dual_timeseries_fragment(
     )
     st.plotly_chart(fig, width="stretch", config={"displaylogo": False})
 
-    notes_l3: list[str] = [
-        "・**構成比効果に注意**：選択チャネル合計（太線）の ① が動いても、個別チャネル線が横ばいであれば「低 CVR チャネルの流入急増による構成比変化」です（例：C-2026 6/20〜21 の Organic Social 急増）。",
-    ]
-    if granularity == GRANULARITY_ROLLING_7D:
-        notes_l3.append(
-            "・**7 日ローリングの遅延に注意**：過去 7 日分の合算のため、障害終了後も数日間は低い値が残ります（薄い点＝日次生値で発生・回復日を確認できます）。"
-        )
-    if has_any_low_n:
-        notes_l3.append(
-            f"・**低母数ノイズ対策**：分母が {FUNNEL_MIN_DENOMINATOR_POINT} 件未満のチャネル点は実線から切り離し、灰色の白抜き丸点として表示しています。"
-        )
-    st.caption("\n".join(notes_l3))
+    low_n_short = (
+        f"／白抜き灰丸＝低母数（分母<{FUNNEL_MIN_DENOMINATOR_POINT}件）"
+        if has_any_low_n
+        else ""
+    )
+    render_section_footer(
+        short_note=f"上段＝①フォーム遷移率、下段＝②申込完了率（すべて GA4 計測値・太線＝選択チャネル合計・点線＝期間平均{low_n_short}）",
+        popover_label="❓ 見方・注意点",
+        popover_md=(
+            "- **原因の切り分け方**：上段（①）は横ばいで下段（②）だけ全チャネル一斉に落ちていれば「フォーム障害・離脱」、1 チャネルだけ落ちていれば「特定チャネル固有の事象」と判断できます。\n"
+            "- **構成比効果に注意**：選択チャネル合計（太線）の ① が動いても、個別チャネル線が横ばいであれば「低 CVR チャネルの流入急増による構成比変化」です（例：C-2026 6/20〜21 の Organic Social 急増）。\n"
+            "- **7 日ローリングの遅延に注意**：過去 7 日分の合算のため、障害終了後も数日間は低い値が残ります（薄い点＝日次生値で発生・回復日を確認できます）。\n"
+            f"- **低母数ノイズ対策**：分母が {FUNNEL_MIN_DENOMINATOR_POINT} 件未満の点は実線から切り離し、灰色の白抜き丸点として表示しています。"
+        ),
+    )
 
 
 def render_page_funnel(
@@ -939,6 +942,15 @@ def render_page_funnel(
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
         return
+
+    render_page_guide(
+        summary="講座 LP から申込完了までのどの段階で人が減っているかを診断する画面です（上から順に確認します）。",
+        steps=[
+            ("1. 全体の状況", "人数不足か、申込率の低下か"),
+            ("2. チャネル別の特徴", "どの流入元が強く、どこに余地があるか"),
+            ("3. 時期別の変化", "いつ・どの段階で急に悪化したか"),
+        ],
+    )
 
     master_df: pd.DataFrame = ctx["master"]  # type: ignore[assignment]
     ref_date = str(summary["reference_date"])
@@ -1052,10 +1064,10 @@ def render_page_funnel(
             start_str, end_str = parse_date_range_selection(date_val)
             save_shared_date_range(selected_term_id, include_out_current, start_str, end_str)
 
-        opt_l, opt_r = st.columns([3, 1])
+        opt_l, opt_r = st.columns([2, 1])
         with opt_l:
             new_include_out = st.checkbox(
-                "募集期間外のトラフィックも含めて期間選択可能にする（デフォルト OFF）",
+                "募集期間外も含めて期間選択する（既定 OFF）",
                 key=include_out_wkey,
                 help="募集期間外は申込フォーム閉鎖中のため本申込 0 件です。同一 LP を使う別募集回の期間は自動除外されます。",
             )
@@ -1063,7 +1075,7 @@ def render_page_funnel(
         with opt_r:
             if on_open_dashboard is not None:
                 if st.button(
-                    "📈 ダッシュボード（M-2）へ",
+                    "📈 M-2 ダッシュボードへ",
                     key="funnel_go_dashboard_btn",
                     width="stretch",
                 ):
@@ -1091,6 +1103,9 @@ def render_page_funnel(
         st.session_state[gran_wkey] = (
             shared_g if shared_g in GRANULARITY_OPTIONS else GRANULARITY_ROLLING_7D
         )
+
+    # 冒頭の「いまの結論サマリー」スロット（データ読み込み後に赤／黄／緑の 1 行結論を描画）
+    conclusion_slot = st.empty()
 
     # 第 1 層カード（③チャネル絞り込みより上に配置し「全体サマリーがチャネル絞り込みで動かない」ことを構造で明示）
     layer1_container = st.container(border=True, key="card_funnel_layer1")
@@ -1146,6 +1161,93 @@ def render_page_funnel(
     )
 
     period_label = f"{start_str}〜{end_str}"
+
+    # --- 冒頭「いまの結論サマリー」（第 3 層と除外条件を一致させ、判定不能時に偽の緑を出さない） ---
+    banner_hide_unassigned = bool(st.session_state.get("funnel_hide_unassigned", True))
+    worst_summary = find_lowest_completion_7d_window(
+        channel_daily_df=res.channel_daily_df,
+        display_start_date=res.overall.start_date,
+        display_end_date=res.overall.end_date,
+        hide_unassigned=banner_hide_unassigned,
+        min_form_start=FUNNEL_MIN_BENCHMARK_DENOMINATOR,
+    )
+    vol_judged = (
+        volume_ctx.is_active_term
+        and volume_ctx.daily_session_sufficiency_ratio is not None
+    )
+    comp_judged = worst_summary.available and (worst_summary.diff_pt is not None)
+    ch_scope_txt = (
+        f"選択 {len(selected_channels)} チャネル"
+        + ("・Unassigned 除外" if banner_hide_unassigned else "・Unassigned 含む")
+    )
+
+    with conclusion_slot.container():
+        if not res.overall.has_ga4_data:
+            render_conclusion_banner(
+                level="info",
+                headline=f"⬜ {course_name}（{selected_term_id}）：選択期間の GA4 データが未取得です",
+                detail=f"対象期間：{period_label}。集計期間を見直すか、データ取り込み画面から GA4 CSV を投入してください。",
+            )
+        elif len(selected_channels) == 0:
+            render_conclusion_banner(
+                level="info",
+                headline=f"⬜ {course_name}（{selected_term_id}）：流入チャネルが未選択のため判定できません",
+                detail="下の「③ 流入チャネルで絞り込み」から 1 つ以上のチャネルを選択してください。",
+            )
+        elif vol_judged and volume_ctx.daily_session_sufficiency_ratio < 0.85:  # type: ignore[operator]
+            render_conclusion_banner(
+                level="danger",
+                headline=(
+                    f"🔴 {course_name}（{selected_term_id}）：集客人数（セッション）が大幅に不足しています"
+                    f"（充足率 {volume_ctx.daily_session_sufficiency_ratio * 100:.1f}%）"
+                ),
+                detail=(
+                    f"終点 {volume_ctx.recent_7d_window_end} の直近 7 日平均（取得 {volume_ctx.recent_7d_days}/7 日）："
+                    f"{fmt_float(volume_ctx.recent_7d_daily_sessions, 0, ' /日')} vs 必要目安 "
+                    f"{fmt_float(volume_ctx.required_daily_sessions_estimate, 0, ' /日')}【推定値】。"
+                    "申込率が平常水準であれば、LP 改修より集客量・広告投下の拡大が最優先です。"
+                ),
+            )
+        elif comp_judged and worst_summary.diff_pt <= -0.03:  # type: ignore[operator]
+            render_conclusion_banner(
+                level="warning",
+                headline=(
+                    f"🟡 {course_name}（{selected_term_id}）：{worst_summary.window_start}〜{worst_summary.window_end} に"
+                    f"フォーム後の申込完了率（②）が大きく低下しています（{worst_summary.completion_rate * 100:.1f}%｜期間平均比 {worst_summary.diff_pt * 100:+.1f}pt）"
+                ),
+                detail=(
+                    f"対象：{period_label}（{ch_scope_txt}）。"
+                    "下の「3. 時期別の変化」で、全チャネル一斉の低下（フォーム障害疑い）か特定チャネルのみの低下かを確認してください。"
+                ),
+            )
+        elif not vol_judged and not comp_judged:
+            render_conclusion_banner(
+                level="info",
+                headline=f"⬜ {course_name}（{selected_term_id}）：判定材料が不足しているため自動判定を行っていません",
+                detail=(
+                    f"対象：{period_label}（{ch_scope_txt}）。"
+                    f"{worst_summary.note}（入口ボリューム判定は募集中かつ直近 7 日データ・実申込 CVR 取得時のみ対象）"
+                ),
+            )
+        else:
+            judged_items: list[str] = []
+            unjudged_items: list[str] = []
+            if vol_judged:
+                judged_items.append(
+                    f"入口ボリューム（終点 {volume_ctx.recent_7d_window_end}・充足率 {volume_ctx.daily_session_sufficiency_ratio * 100:.1f}%）"
+                )
+            elif volume_ctx.is_active_term:
+                unjudged_items.append("入口ボリューム（データ不足）")
+            if comp_judged:
+                judged_items.append(f"②申込完了率 7 日合算（{period_label}・{ch_scope_txt}）")
+            else:
+                unjudged_items.append("②申込完了率 7 日合算（期間/母数不足）")
+            unjudged_txt = f" ／ 未判定：{'・'.join(unjudged_items)}" if unjudged_items else ""
+            render_conclusion_banner(
+                level="ok",
+                headline=f"🟢 {course_name}（{selected_term_id}）：判定可能な指標で大きな悪化サインは検知されていません",
+                detail=f"判定済み：{'、'.join(judged_items)}{unjudged_txt}。下の「2. チャネル別の特徴」で効率差を確認できます。",
+            )
 
     # --- 第 1 層描画 ---
     with layer1_container:
