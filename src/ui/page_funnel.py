@@ -48,6 +48,7 @@ from src.analytics.funnel import (
     find_lowest_completion_7d_window,
     find_previous_term,
 )
+from src.analytics.service import evaluate_funnel_conclusion
 from src.ui.components import (
     compute_safe_out_of_period_bounds,
     fmt_float,
@@ -70,9 +71,11 @@ from src.ui.components import (
     render_badge_html,
     render_conclusion_banner,
     render_empty_db_guide,
+    render_missing_reference_date_guide,
     render_page_guide,
     render_section_footer,
     render_section_header,
+    render_source_date_sync_notice,
     sanitize_date_range_state,
     save_shared_channels,
     save_shared_date_range,
@@ -636,6 +639,11 @@ def _render_layer3_dual_timeseries_fragment(
             key="funnel_hide_unassigned",
             help="Unassigned は日次フォーム遷移数の中央値が 9 件と小さく乱高下しやすいため、グラフから除外します。",
         )
+        # 冒頭「いまの結論サマリー」も同じ除外条件を使うため、変更時のみアプリ全体を再描画して同期する
+        prev_hide = st.session_state.get("_funnel_prev_hide_unassigned")
+        st.session_state["_funnel_prev_hide_unassigned"] = bool(hide_unassigned)
+        if prev_hide is not None and bool(prev_hide) != bool(hide_unassigned):
+            st.rerun(scope="app")
     with c2:
         show_individual = st.checkbox(
             "個別チャネル線を重ねて表示（広がりの切り分け）",
@@ -942,6 +950,9 @@ def render_page_funnel(
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
         return
+    if not summary.get("reference_date"):
+        render_missing_reference_date_guide(on_go_import, summary)
+        return
 
     render_page_guide(
         summary="講座 LP から申込完了までのどの段階で人が減っているかを診断する画面です（上から順に確認します）。",
@@ -1081,6 +1092,13 @@ def render_page_funnel(
                 ):
                     on_open_dashboard(selected_term_id)
                     st.rerun()
+        render_source_date_sync_notice(
+            apps_max_date=filter_meta.get("apps_max_date"),  # type: ignore[arg-type]
+            ga4_max_date=filter_meta.get("ga4_max_date"),  # type: ignore[arg-type]
+            ads_max_date=filter_meta.get("ads_max_date"),  # type: ignore[arg-type]
+            common_max_date=common_max,
+            selected_end_date=end_str,
+        )
 
     if start_str is None or end_str is None:
         st.info("集計期間が未選択です。上の **「② 集計期間を選択」** から開始日・終了日を選択してください。")
@@ -1162,92 +1180,22 @@ def render_page_funnel(
 
     period_label = f"{start_str}〜{end_str}"
 
-    # --- 冒頭「いまの結論サマリー」（第 3 層と除外条件を一致させ、判定不能時に偽の緑を出さない） ---
+    # --- 冒頭「いまの結論サマリー」（ロジック層の evaluate_funnel_conclusion へ委譲し、第 3 層と同期） ---
     banner_hide_unassigned = bool(st.session_state.get("funnel_hide_unassigned", True))
-    worst_summary = find_lowest_completion_7d_window(
-        channel_daily_df=res.channel_daily_df,
-        display_start_date=res.overall.start_date,
-        display_end_date=res.overall.end_date,
+    st.session_state["_funnel_prev_hide_unassigned"] = banner_hide_unassigned
+    conclusion = evaluate_funnel_conclusion(
+        res=res,
+        volume_ctx=volume_ctx,
+        course_name=course_name,
+        selected_channels=selected_channels,
         hide_unassigned=banner_hide_unassigned,
-        min_form_start=FUNNEL_MIN_BENCHMARK_DENOMINATOR,
     )
-    vol_judged = (
-        volume_ctx.is_active_term
-        and volume_ctx.daily_session_sufficiency_ratio is not None
-    )
-    comp_judged = worst_summary.available and (worst_summary.diff_pt is not None)
-    ch_scope_txt = (
-        f"選択 {len(selected_channels)} チャネル"
-        + ("・Unassigned 除外" if banner_hide_unassigned else "・Unassigned 含む")
-    )
-
     with conclusion_slot.container():
-        if not res.overall.has_ga4_data:
-            render_conclusion_banner(
-                level="info",
-                headline=f"⬜ {course_name}（{selected_term_id}）：選択期間の GA4 データが未取得です",
-                detail=f"対象期間：{period_label}。集計期間を見直すか、データ取り込み画面から GA4 CSV を投入してください。",
-            )
-        elif len(selected_channels) == 0:
-            render_conclusion_banner(
-                level="info",
-                headline=f"⬜ {course_name}（{selected_term_id}）：流入チャネルが未選択のため判定できません",
-                detail="下の「③ 流入チャネルで絞り込み」から 1 つ以上のチャネルを選択してください。",
-            )
-        elif vol_judged and volume_ctx.daily_session_sufficiency_ratio < 0.85:  # type: ignore[operator]
-            render_conclusion_banner(
-                level="danger",
-                headline=(
-                    f"🔴 {course_name}（{selected_term_id}）：集客人数（セッション）が大幅に不足しています"
-                    f"（充足率 {volume_ctx.daily_session_sufficiency_ratio * 100:.1f}%）"
-                ),
-                detail=(
-                    f"終点 {volume_ctx.recent_7d_window_end} の直近 7 日平均（取得 {volume_ctx.recent_7d_days}/7 日）："
-                    f"{fmt_float(volume_ctx.recent_7d_daily_sessions, 0, ' /日')} vs 必要目安 "
-                    f"{fmt_float(volume_ctx.required_daily_sessions_estimate, 0, ' /日')}【推定値】。"
-                    "申込率が平常水準であれば、LP 改修より集客量・広告投下の拡大が最優先です。"
-                ),
-            )
-        elif comp_judged and worst_summary.diff_pt <= -0.03:  # type: ignore[operator]
-            render_conclusion_banner(
-                level="warning",
-                headline=(
-                    f"🟡 {course_name}（{selected_term_id}）：{worst_summary.window_start}〜{worst_summary.window_end} に"
-                    f"フォーム後の申込完了率（②）が大きく低下しています（{worst_summary.completion_rate * 100:.1f}%｜期間平均比 {worst_summary.diff_pt * 100:+.1f}pt）"
-                ),
-                detail=(
-                    f"対象：{period_label}（{ch_scope_txt}）。"
-                    "下の「3. 時期別の変化」で、全チャネル一斉の低下（フォーム障害疑い）か特定チャネルのみの低下かを確認してください。"
-                ),
-            )
-        elif not vol_judged and not comp_judged:
-            render_conclusion_banner(
-                level="info",
-                headline=f"⬜ {course_name}（{selected_term_id}）：判定材料が不足しているため自動判定を行っていません",
-                detail=(
-                    f"対象：{period_label}（{ch_scope_txt}）。"
-                    f"{worst_summary.note}（入口ボリューム判定は募集中かつ直近 7 日データ・実申込 CVR 取得時のみ対象）"
-                ),
-            )
-        else:
-            judged_items: list[str] = []
-            unjudged_items: list[str] = []
-            if vol_judged:
-                judged_items.append(
-                    f"入口ボリューム（終点 {volume_ctx.recent_7d_window_end}・充足率 {volume_ctx.daily_session_sufficiency_ratio * 100:.1f}%）"
-                )
-            elif volume_ctx.is_active_term:
-                unjudged_items.append("入口ボリューム（データ不足）")
-            if comp_judged:
-                judged_items.append(f"②申込完了率 7 日合算（{period_label}・{ch_scope_txt}）")
-            else:
-                unjudged_items.append("②申込完了率 7 日合算（期間/母数不足）")
-            unjudged_txt = f" ／ 未判定：{'・'.join(unjudged_items)}" if unjudged_items else ""
-            render_conclusion_banner(
-                level="ok",
-                headline=f"🟢 {course_name}（{selected_term_id}）：判定可能な指標で大きな悪化サインは検知されていません",
-                detail=f"判定済み：{'、'.join(judged_items)}{unjudged_txt}。下の「2. チャネル別の特徴」で効率差を確認できます。",
-            )
+        render_conclusion_banner(
+            level=conclusion.level,
+            headline=conclusion.headline,
+            detail=conclusion.detail,
+        )
 
     # --- 第 1 層描画 ---
     with layer1_container:

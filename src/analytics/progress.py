@@ -532,7 +532,7 @@ def compute_term_progress_table(
         )
 
     result = pd.DataFrame(rows)
-    result["_sort_pace"] = result["pace_index"].fillna(999.0)
+    result["_sort_pace"] = pd.to_numeric(result["pace_index"], errors="coerce").fillna(999.0)
     result = (
         result.sort_values(
             by=["status_priority", "_sort_pace", "term_id"],

@@ -13,7 +13,7 @@ from typing import Callable
 import pandas as pd
 import streamlit as st
 
-from src.analytics.channel_metrics import DashboardAnalysisResult, analyze_term_dashboard
+from src.analytics.channel_metrics import DashboardAnalysisResult
 from src.analytics.constants import (
     BADGE_ACTUAL,
     BADGE_ACTUAL_X_GA4,
@@ -38,29 +38,25 @@ from src.analytics.constants import (
     STATUS_ON_TRACK,
     STATUS_WARNING,
 )
-from src.analytics.funnel import find_completed_terms, find_previous_term
-from src.analytics.progress import ReferenceCurveModel, compute_term_progress_table
-from src.analytics.term_comparison import (
-    TermComparisonResult,
-    build_term_comparison,
-    list_previous_terms,
+from src.analytics.progress import ReferenceCurveModel
+from src.analytics.service import (
+    load_completed_funnel_benchmarks,
+    load_term_filter_metadata,
+    run_dashboard_analysis,
+    run_funnel_auxiliary_analysis,
+    run_progress_analysis,
+    run_term_comparison_analysis,
 )
+from src.analytics.term_comparison import TermComparisonResult
 from src.db.repository import (
     get_database_summary,
     get_term_actual_data_summary,
     load_ads_daily,
-    load_ads_daily_for_progress,
     load_applications_daily,
     load_course_master,
     load_ga4_daily,
-    load_ga4_daily_presence_summary,
-    load_lp_ga4_channels,
-    load_lp_ga4_date_bounds,
-    load_term_channel_funnel_summaries,
-    load_term_common_max_date,
-    load_term_ga4_overall_summaries,
 )
-from src.db.schema import DEFAULT_DB_PATH
+from src.db.schema import get_default_db_path
 from src.ingestion.loader import CrossTableCheckReport, run_post_import_checks
 
 # データ種別バッジ（docs/ui_ux_guidelines.md 準拠）:
@@ -430,18 +426,7 @@ def _load_progress_analysis_impl(
     db_version: tuple[int, int, int, int, int],
 ) -> tuple[pd.DataFrame, ReferenceCurveModel]:
     _ = db_version
-    db_path = Path(db_path_str)
-    master_df = load_course_master(db_path)
-    apps_df = load_applications_daily(db_path)
-    ads_df = load_ads_daily_for_progress(db_path)
-    ga4_presence_df = load_ga4_daily_presence_summary(db_path)
-    return compute_term_progress_table(
-        master_df=master_df,
-        apps_df=apps_df,
-        ads_df=ads_df,
-        reference_date=reference_date,
-        ga4_df=ga4_presence_df,
-    )
+    return run_progress_analysis(db_path=Path(db_path_str), reference_date=reference_date)
 
 
 def load_progress_analysis_cached(
@@ -465,23 +450,14 @@ def _load_term_filter_meta_impl(
     db_version: tuple[int, int, int, int, int],
 ) -> dict[str, object]:
     _ = db_version
-    db_path = Path(db_path_str)
-    lp_min_date, lp_max_date = load_lp_ga4_date_bounds(db_path, landing_page=landing_page)
-    lp_channels = load_lp_ga4_channels(db_path, landing_page=landing_page)
-    common_max_date = load_term_common_max_date(
-        db_path,
+    return load_term_filter_metadata(
+        db_path=Path(db_path_str),
         course_id=course_id,
         term_id=term_id,
         landing_page=landing_page,
-        start_date=rec_start,
-        end_date=eff_rec_end,
+        rec_start=rec_start,
+        eff_rec_end=eff_rec_end,
     )
-    return {
-        "lp_min_date": lp_min_date,
-        "lp_max_date": lp_max_date,
-        "lp_channels": lp_channels,
-        "common_max_date": common_max_date,
-    }
 
 
 def load_term_filter_meta_cached(
@@ -492,7 +468,7 @@ def load_term_filter_meta_cached(
     rec_start: str,
     eff_rec_end: str,
 ) -> dict[str, object]:
-    """画面 2 の期間・チャネルフィルタ初期化に必要なメタ情報のみをインデックス検索・世代付きキャッシュで取得する。"""
+    """画面 2・3 の期間・チャネルフィルタ初期化に必要なメタ情報のみをインデックス検索・世代付きキャッシュで取得する。"""
     return _load_term_filter_meta_impl(
         db_path_str,
         course_id,
@@ -515,42 +491,13 @@ def _load_dashboard_analysis_impl(
     db_version: tuple[int, int, int, int, int],
 ) -> DashboardAnalysisResult:
     _ = db_version
-    db_path = Path(db_path_str)
-    master_df = load_course_master(db_path)
-    term_row = master_df[master_df["term_id"] == term_id].iloc[0]
-    lp = str(term_row["landing_page"])
-    rec_start = str(term_row["recruitment_start"])
-
-    # 7 日ローリング合算の先頭 6 日間を正確に算出するため、募集開始日境界を守りつつ最大 6 日前から先行取得する
-    start_dt = datetime.strptime(start_date, "%Y-%m-%d").date()
-    minus_6d = (start_dt - timedelta(days=6)).strftime("%Y-%m-%d")
-    lookback_start = max(rec_start, minus_6d) if start_date >= rec_start else minus_6d
-
-    ga4_df = load_ga4_daily(
-        db_path,
-        landing_page=lp,
-        start_date=lookback_start,
-        end_date=end_date,
-    )
-    apps_df = load_applications_daily(
-        db_path,
+    return run_dashboard_analysis(
+        db_path=Path(db_path_str),
         term_id=term_id,
-        start_date=lookback_start,
-        end_date=end_date,
-    )
-    # 媒体中抜け欠損の正確な判定（first_d < d < last_d）のため、選択講座のみ募集回全期間の広告行を取得する
-    ads_df = load_ads_daily(db_path, term_id=term_id)
-
-    return analyze_term_dashboard(
-        term_row=term_row,
-        ga4_full_df=ga4_df,
-        ads_full_df=ads_df,
-        apps_full_df=apps_df,
         start_date=start_date,
         end_date=end_date,
-        selected_channels=list(selected_channels) if selected_channels is not None else None,
+        selected_channels=selected_channels,
         reference_date=reference_date,
-        master_df=master_df,
     )
 
 
@@ -574,6 +521,19 @@ def load_dashboard_analysis_cached(
     )
 
 
+@st.cache_data(show_spinner=False, max_entries=16)
+def _load_completed_funnel_benchmarks_impl(
+    db_path_str: str,
+    reference_date: str,
+    db_version: tuple[int, int, int, int, int],
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    _ = db_version
+    return load_completed_funnel_benchmarks(
+        db_path=Path(db_path_str),
+        reference_date=reference_date,
+    )
+
+
 @st.cache_data(show_spinner=False, max_entries=32)
 def _load_funnel_auxiliary_impl(
     db_path_str: str,
@@ -581,100 +541,16 @@ def _load_funnel_auxiliary_impl(
     reference_date: str,
     db_version: tuple[int, int, int, int, int],
 ) -> dict[str, object]:
-    _ = db_version
-    db_path = Path(db_path_str)
-    master_df = load_course_master(db_path)
-    term_rows = master_df[master_df["term_id"] == term_id]
-    if term_rows.empty:
-        return {
-            "term_channel_summaries": pd.DataFrame(),
-            "completed_overall_summaries": pd.DataFrame(),
-            "term_all_ch_daily_sessions": pd.DataFrame(columns=["date", "sessions"]),
-            "term_overall_actual_cvr": None,
-            "selected_period_ga4_days_full": 0,
-        }
-    term_row = term_rows.iloc[0]
-    course_id = str(term_row["course_id"])
-    lp = str(term_row["landing_page"])
-    rec_start = str(term_row["recruitment_start"])
-    rec_end = str(term_row["recruitment_end"])
-    eff_end = min(rec_end, reference_date) if rec_start <= reference_date else rec_end
-
-    # ベンチマーク対象の term_id（前回回＋完了済み他募集回）だけに絞って SQL 集約する
-    prev_row = find_previous_term(master_df, term_id)
-    completed_df = find_completed_terms(master_df, reference_date, exclude_term_id=term_id)
-    bench_ids: set[str] = set(str(t) for t in completed_df["term_id"])
-    if prev_row is not None:
-        bench_ids.add(str(prev_row["term_id"]))
-
-    term_channel_summaries = load_term_channel_funnel_summaries(
-        db_path, term_ids=sorted(bench_ids)
+    comp_ch, comp_ov = _load_completed_funnel_benchmarks_impl(
+        db_path_str, reference_date, db_version
     )
-    completed_overall_summaries = load_term_ga4_overall_summaries(
-        db_path, term_ids=[str(t) for t in completed_df["term_id"]]
-    )
-
-    # 量の視点用：募集期間全体（開始日〜基準日）の全チャネル日次セッションと実申込 CVR を算出
-    # M-2 と帰属条件を共通化：同一 LP の他募集回と重複する GA4 日を除外し、申込は (course_id, term_id) で照合する
-    ga4_term = load_ga4_daily(
-        db_path,
-        landing_page=lp,
-        start_date=rec_start,
-        end_date=eff_end,
-    )
-    excluded_overlap_days = 0
-    if not ga4_term.empty:
-        other_lp_terms = master_df[
-            (master_df["landing_page"] == lp) & (master_df["term_id"] != term_id)
-        ]
-        if not other_lp_terms.empty:
-            overlap_mask = pd.Series(False, index=ga4_term.index)
-            for other in other_lp_terms.itertuples(index=False):
-                overlap_mask = overlap_mask | (
-                    (ga4_term["date"] >= str(other.recruitment_start))
-                    & (ga4_term["date"] <= str(other.recruitment_end))
-                )
-            excluded_overlap_days = int(ga4_term.loc[overlap_mask, "date"].nunique())
-            if excluded_overlap_days > 0:
-                ga4_term = ga4_term[~overlap_mask].copy()
-
-    apps_term = load_applications_daily(
-        db_path,
+    return run_funnel_auxiliary_analysis(
+        db_path=Path(db_path_str),
         term_id=term_id,
-        start_date=rec_start,
-        end_date=eff_end,
+        reference_date=reference_date,
+        completed_channel_summaries=comp_ch,
+        completed_overall_summaries=comp_ov,
     )
-    if not apps_term.empty and "course_id" in apps_term.columns:
-        apps_term = apps_term[apps_term["course_id"] == course_id].copy()
-
-    if not ga4_term.empty:
-        daily_sessions = (
-            ga4_term.groupby("date", as_index=False)["sessions"]
-            .sum()
-            .sort_values("date")
-            .reset_index(drop=True)
-        )
-    else:
-        daily_sessions = pd.DataFrame(columns=["date", "sessions"])
-
-    term_overall_actual_cvr: float | None = None
-    if not daily_sessions.empty and not apps_term.empty:
-        common_dates = set(daily_sessions["date"]) & set(apps_term["date"])
-        if common_dates:
-            c_apps = float(apps_term.loc[apps_term["date"].isin(common_dates), "applications"].sum())
-            c_sess = float(
-                daily_sessions.loc[daily_sessions["date"].isin(common_dates), "sessions"].sum()
-            )
-            if c_sess > 0:
-                term_overall_actual_cvr = c_apps / c_sess
-
-    return {
-        "term_channel_summaries": term_channel_summaries,
-        "completed_overall_summaries": completed_overall_summaries,
-        "term_all_ch_daily_sessions": daily_sessions,
-        "term_overall_actual_cvr": term_overall_actual_cvr,
-        "excluded_overlap_days": excluded_overlap_days,
-    }
 
 
 def load_funnel_auxiliary_cached(
@@ -700,99 +576,13 @@ def _load_term_comparison_impl(
     db_version: tuple[int, int, int, int, int],
 ) -> TermComparisonResult:
     _ = db_version
-    db_path = Path(db_path_str)
-    master_df = load_course_master(db_path)
-    target_rows = master_df[master_df["term_id"] == term_id]
-    if target_rows.empty:
-        raise ValueError(f"募集回が見つかりません: {term_id}")
-    cur_row = target_rows.iloc[0]
-
-    prev_candidates = list_previous_terms(master_df, term_id)
-    prev_row: pd.Series | None = None
-    if not prev_candidates.empty:
-        if compare_term_id is not None:
-            matched = prev_candidates[prev_candidates["term_id"] == compare_term_id]
-            prev_row = matched.iloc[0] if not matched.empty else prev_candidates.iloc[0]
-        else:
-            prev_row = prev_candidates.iloc[0]
-
-    # 対象となる 1〜2 募集回のみを SQL 絞り込み取得する（100 万行でも高速）
-    target_term_rows = [cur_row] + ([prev_row] if prev_row is not None else [])
-    apps_parts: list[pd.DataFrame] = []
-    ga4_parts: list[pd.DataFrame] = []
-    ads_parts: list[pd.DataFrame] = []
-
-    for row in target_term_rows:
-        tid = str(row["term_id"])
-        lp = str(row["landing_page"])
-        rec_start = str(row["recruitment_start"])
-        rec_end = str(row["recruitment_end"])
-        eff_end = min(rec_end, reference_date)
-        if rec_start <= eff_end:
-            apps_parts.append(
-                load_applications_daily(db_path, term_id=tid, start_date=rec_start, end_date=eff_end)
-            )
-            ga4_parts.append(
-                load_ga4_daily(db_path, landing_page=lp, start_date=rec_start, end_date=eff_end)
-            )
-            # 媒体中抜け欠損判定の正確性のため、対象募集回のみ全期間の広告行を取得する
-            ads_parts.append(load_ads_daily(db_path, term_id=tid))
-
-    apps_df = (
-        pd.concat(apps_parts, ignore_index=True)
-        if apps_parts
-        else pd.DataFrame(columns=["date", "course_id", "term_id", "applications"])
-    )
-    ga4_df = (
-        pd.concat(ga4_parts, ignore_index=True).drop_duplicates(
-            subset=["date", "landing_page", "channel_group"]
-        )
-        if ga4_parts
-        else pd.DataFrame(
-            columns=[
-                "date",
-                "landing_page",
-                "channel_group",
-                "sessions",
-                "total_users",
-                "new_users",
-                "engaged_sessions",
-                "form_start",
-                "application_submit",
-            ]
-        )
-    )
-    ads_df = (
-        pd.concat(ads_parts, ignore_index=True)
-        if ads_parts
-        else pd.DataFrame(
-            columns=[
-                "date",
-                "platform",
-                "campaign_name",
-                "course_id",
-                "term_id",
-                "impressions",
-                "clicks",
-                "cost_jpy",
-                "platform_conversions",
-            ]
-        )
-    )
-
-    curve_model: ReferenceCurveModel | None = None
-    if prev_row is None:
-        _, curve_model = load_progress_analysis_cached(db_path_str, reference_date)
-
-    return build_term_comparison(
-        master_df=master_df,
+    _, curve_model = load_progress_analysis_cached(db_path_str, reference_date)
+    return run_term_comparison_analysis(
+        db_path=Path(db_path_str),
         term_id=term_id,
-        apps_df=apps_df,
-        ga4_df=ga4_df,
-        ads_df=ads_df,
+        compare_term_id=compare_term_id,
         reference_date=reference_date,
         curve_model=curve_model,
-        compare_term_id=str(prev_row["term_id"]) if prev_row is not None else None,
     )
 
 
@@ -864,9 +654,106 @@ def render_empty_db_guide(on_go_import: Callable[[], None]) -> None:
         st.rerun()
 
 
+def render_missing_reference_date_guide(
+    on_go_import: Callable[[], None],
+    summary: dict[str, object] | None = None,
+) -> None:
+    """マスタと実績テーブルに行はあるが、マスタ紐づきかつ募集期間内の有効実績が 0 件で基準日を確定できない際のガイド。"""
+    tables_info: dict[str, dict[str, object]] = (
+        summary.get("tables", {}) if isinstance(summary, dict) else {}  # type: ignore[assignment]
+    )
+    raw_counts = []
+    for tbl, label in (
+        ("applications_daily", "申込"),
+        ("ga4_daily", "GA4"),
+        ("ads_daily", "広告"),
+    ):
+        rows = int(tables_info.get(tbl, {}).get("rows", 0)) if tables_info else 0
+        if rows > 0:
+            raw_counts.append(f"{label} {rows:,} 行")
+    raw_hint = (
+        f"（DB には {', '.join(raw_counts)} が存在しますが、現在の講座マスタの LP・募集期間に一致するレコードがありません）"
+        if raw_counts
+        else ""
+    )
+    st.warning(
+        "講座マスタに紐づく**募集期間内の有効な実績データ**がまだ登録されていないため、"
+        f"分析の基準日を確定できません{raw_hint}。\n\n"
+        "LP パス・募集期間の設定、または取り込み対象の CSV を確認のうえ、**「データ取り込み」**画面から有効データを取り込んでください。"
+    )
+    if st.button("📥 データ取り込み画面へ移動する", type="primary", key="btn_missing_ref_go_import"):
+        on_go_import()
+        st.rerun()
+
+
 def get_active_db_path() -> Path:
-    """セッションまたはデフォルトの DB パスを返す（テスト時に差し替え可能）。"""
-    return Path(st.session_state.get("db_path", str(DEFAULT_DB_PATH)))
+    """セッションまたは環境変数／デフォルトの DB パスを返す（テスト時に差し替え可能）。"""
+    return Path(st.session_state.get("db_path", str(get_default_db_path())))
+
+
+def clear_shared_term_state(term_id: str) -> None:
+    """R-2 で募集回の期間・LP・講座変更や削除を行った際、該当 term_id のみの共有フィルタ状態を完全一致で掃除する。"""
+    tid = str(term_id)
+    for store_key in ("shared_include_out", "shared_channels"):
+        if store_key in st.session_state and isinstance(st.session_state[store_key], dict):
+            updated = dict(st.session_state[store_key])
+            updated.pop(tid, None)
+            st.session_state[store_key] = updated
+    if "shared_date_ranges" in st.session_state and isinstance(
+        st.session_state["shared_date_ranges"], dict
+    ):
+        exact_range_keys = {f"{tid}_True", f"{tid}_False"}
+        updated_ranges = {
+            k: v
+            for k, v in st.session_state["shared_date_ranges"].items()
+            if str(k) not in exact_range_keys
+        }
+        st.session_state["shared_date_ranges"] = updated_ranges
+    exact_widget_keys = {
+        f"date_range_{tid}_True",
+        f"date_range_{tid}_False",
+        f"funnel_date_range_{tid}_True",
+        f"funnel_date_range_{tid}_False",
+        f"include_out_{tid}",
+        f"funnel_include_out_{tid}",
+        f"channels_{tid}",
+        f"funnel_channels_{tid}",
+        f"r3_compare_select_{tid}",
+    }
+    for k in exact_widget_keys:
+        st.session_state.pop(k, None)
+
+
+def render_source_date_sync_notice(
+    apps_max_date: str | None,
+    ga4_max_date: str | None,
+    ads_max_date: str | None,
+    common_max_date: str | None,
+    selected_end_date: str | None,
+) -> None:
+    """データ源ごとの最終日差・未着がある場合、内訳と初期終了日の自動調整理由を明示する。"""
+    sources = [("申込", apps_max_date), ("GA4", ga4_max_date), ("広告", ads_max_date)]
+    present = {d for _, d in sources if d}
+    missing_names = [name for name, d in sources if not d]
+    if not present or (len(present) <= 1 and not missing_names):
+        return
+    parts = [f"{name}: `{d or '未登録'}`" for name, d in sources]
+    if len(present) > 1 and missing_names:
+        headline = f"データ源ごとの最新日に差があり、{'・'.join(missing_names)} データが未登録です"
+    elif len(present) > 1:
+        headline = "データ源ごとの最新日に差があります"
+    else:
+        headline = f"{'・'.join(missing_names)} データが未登録です"
+
+    align_txt = ""
+    if common_max_date and selected_end_date == common_max_date and apps_max_date and apps_max_date > common_max_date:
+        align_txt = (
+            f" 全体 CVR・GA4 計測率の対象日を揃えるため、初期表示の終了日を共通最新日 **`{common_max_date}`** に合わせています"
+            "（目標進捗一覧では申込最新日までの累計を表示しています。上の「② 集計期間を選択」から手動変更可能です）。"
+        )
+    st.info(
+        f"ℹ️ **{headline}**（{' ／ '.join(parts)}）。{align_txt}"
+    )
 
 
 # =============================================================================

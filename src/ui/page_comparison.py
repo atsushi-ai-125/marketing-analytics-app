@@ -52,6 +52,7 @@ from src.ui.components import (
     load_term_comparison_cached,
     render_conclusion_banner,
     render_empty_db_guide,
+    render_missing_reference_date_guide,
     render_page_guide,
     render_section_footer,
     render_section_header,
@@ -783,7 +784,7 @@ def _render_cross_course_reference_view(
             ),
         )
         k2.metric(
-            "標準ペース S(p)",
+            "標準ペース S(p)【参考】",
             fmt_pct(cref.ref_median_rate, 1),
             delta=f"経過 {cur.elapsed_ratio * 100:.1f}%",
             delta_color="off",
@@ -985,6 +986,9 @@ def render_page_comparison(
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
         return
+    if not summary.get("reference_date"):
+        render_missing_reference_date_guide(on_go_import, summary)
+        return
 
     master_df: pd.DataFrame = ctx["master"]  # type: ignore[assignment]
     if master_df.empty:
@@ -1019,7 +1023,7 @@ def render_page_comparison(
     if pending_tid and pending_tid in term_ids:
         st.session_state["selected_term_id"] = pending_tid
         st.session_state["r3_term_select"] = pending_tid
-    elif just_entered:
+    elif just_entered or st.session_state.get("r3_term_select") not in term_ids:
         shared_tid = st.session_state.get("selected_term_id")
         if shared_tid in term_ids:
             st.session_state["r3_term_select"] = shared_tid
@@ -1027,9 +1031,6 @@ def render_page_comparison(
             default_tid = pick_default_comparison_term_id(master_df) or term_ids[0]
             st.session_state["selected_term_id"] = default_tid
             st.session_state["r3_term_select"] = default_tid
-    elif st.session_state.get("r3_term_select") not in term_ids:
-        default_tid = pick_default_comparison_term_id(master_df) or term_ids[0]
-        st.session_state["r3_term_select"] = default_tid
 
     # フィルタカード
     with st.container(border=True, key="card_r3_filter"):
