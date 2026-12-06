@@ -14,6 +14,7 @@ from src.ui.components import (
     inject_custom_css,
     load_sidebar_context_cached,
 )
+from src.ui.page_comparison import render_page_comparison
 from src.ui.page_dashboard import render_page_dashboard
 from src.ui.page_funnel import render_page_funnel
 from src.ui.page_import import render_page_import
@@ -22,8 +23,9 @@ from src.ui.page_progress import render_page_progress
 PAGE_PROGRESS = "📊 目標進捗一覧"
 PAGE_DASHBOARD = "📈 チャネル別ダッシュボード"
 PAGE_FUNNEL = "🔍 ファネル分析"
+PAGE_COMPARISON = "🔁 前回募集比較"
 PAGE_IMPORT = "📥 データ取り込み"
-NAV_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_FUNNEL, PAGE_IMPORT]
+NAV_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_FUNNEL, PAGE_COMPARISON, PAGE_IMPORT]
 
 
 def _go_to_page(page_name: str, term_id: str | None = None) -> None:
@@ -77,6 +79,7 @@ def main() -> None:
         render_page_progress(
             on_go_import=lambda: _go_to_page(PAGE_IMPORT),
             on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
+            on_open_comparison=lambda tid: _go_to_page(PAGE_COMPARISON, term_id=tid),
         )
     elif active_page == PAGE_DASHBOARD:
         render_page_dashboard(
@@ -87,6 +90,12 @@ def main() -> None:
         render_page_funnel(
             on_go_import=lambda: _go_to_page(PAGE_IMPORT),
             on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
+        )
+    elif active_page == PAGE_COMPARISON:
+        render_page_comparison(
+            on_go_import=lambda: _go_to_page(PAGE_IMPORT),
+            on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
+            on_open_funnel=lambda tid: _go_to_page(PAGE_FUNNEL, term_id=tid),
         )
     else:
         st.session_state["last_rendered_page"] = "import"
