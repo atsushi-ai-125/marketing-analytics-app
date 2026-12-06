@@ -96,6 +96,13 @@ BADGE_CPA_PLATFORM = "【実測広告費÷媒体計測】"
 BADGE_REFERENCE_CURVE = "【参考基準：過去実績カーブ】"
 BADGE_REFERENCE_LINEAR = "【参考基準：線形ペース（暫定）】"
 BADGE_MEASUREMENT_RATE = "【参考：GA4計測率】"
+BADGE_ESTIMATE = "【推定値】"
+BADGE_REFERENCE_BENCHMARK = "【参考基準：過去募集回】"
+
+# R-1 ファネル分析しきい値（Opus クロスレビュー合意・2026-12-06）
+FUNNEL_BENCHMARK_FLAT_THRESHOLD_PT: float = 0.02  # ±2.0pt 未満は「同水準」扱い
+FUNNEL_MIN_DENOMINATOR_POINT: int = 10  # 時系列ポイントの低母数ノイズ警告しきい値
+FUNNEL_MIN_BENCHMARK_DENOMINATOR: int = 30  # ベンチマーク比較の最低母数
 
 # 欠損・算出不可・対象外の共通表記
 LABEL_MISSING = "欠損（—）"

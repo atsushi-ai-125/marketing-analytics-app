@@ -15,13 +15,15 @@ from src.ui.components import (
     load_sidebar_context_cached,
 )
 from src.ui.page_dashboard import render_page_dashboard
+from src.ui.page_funnel import render_page_funnel
 from src.ui.page_import import render_page_import
 from src.ui.page_progress import render_page_progress
 
 PAGE_PROGRESS = "📊 目標進捗一覧"
 PAGE_DASHBOARD = "📈 チャネル別ダッシュボード"
+PAGE_FUNNEL = "🔍 ファネル分析"
 PAGE_IMPORT = "📥 データ取り込み"
-NAV_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_IMPORT]
+NAV_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_FUNNEL, PAGE_IMPORT]
 
 
 def _go_to_page(page_name: str, term_id: str | None = None) -> None:
@@ -71,13 +73,23 @@ def main() -> None:
 
     active_page = st.session_state["active_page"]
     if active_page == PAGE_PROGRESS:
+        st.session_state["last_rendered_page"] = "progress"
         render_page_progress(
             on_go_import=lambda: _go_to_page(PAGE_IMPORT),
             on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
         )
     elif active_page == PAGE_DASHBOARD:
-        render_page_dashboard(on_go_import=lambda: _go_to_page(PAGE_IMPORT))
+        render_page_dashboard(
+            on_go_import=lambda: _go_to_page(PAGE_IMPORT),
+            on_open_funnel=lambda tid: _go_to_page(PAGE_FUNNEL, term_id=tid),
+        )
+    elif active_page == PAGE_FUNNEL:
+        render_page_funnel(
+            on_go_import=lambda: _go_to_page(PAGE_IMPORT),
+            on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
+        )
     else:
+        st.session_state["last_rendered_page"] = "import"
         render_page_import()
 
 
