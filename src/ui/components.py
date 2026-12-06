@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import html
 from pathlib import Path
 from typing import Callable
@@ -20,10 +20,14 @@ from src.analytics.constants import (
     BADGE_AD_ACTUAL,
     BADGE_CPA_GA4,
     BADGE_CPA_PLATFORM,
+    BADGE_ESTIMATE,
     BADGE_GA4,
     BADGE_MEASUREMENT_RATE,
+    BADGE_REFERENCE_BENCHMARK,
     BADGE_REFERENCE_CURVE,
     BADGE_REFERENCE_LINEAR,
+    GRANULARITY_ROLLING_7D,
+    GRANULARITY_WEEKLY,
     STATUS_ACHIEVED,
     STATUS_DELAYED,
     STATUS_INDETERMINATE,
@@ -33,6 +37,7 @@ from src.analytics.constants import (
     STATUS_ON_TRACK,
     STATUS_WARNING,
 )
+from src.analytics.funnel import find_completed_terms, find_previous_term
 from src.analytics.progress import ReferenceCurveModel, compute_term_progress_table
 from src.db.repository import (
     get_database_summary,
@@ -44,7 +49,9 @@ from src.db.repository import (
     load_ga4_daily_presence_summary,
     load_lp_ga4_channels,
     load_lp_ga4_date_bounds,
+    load_term_channel_funnel_summaries,
     load_term_common_max_date,
+    load_term_ga4_overall_summaries,
 )
 from src.db.schema import DEFAULT_DB_PATH
 from src.ingestion.loader import CrossTableCheckReport, run_post_import_checks
@@ -59,6 +66,8 @@ BADGE_STYLES: dict[str, tuple[str, str]] = {
     BADGE_REFERENCE_CURVE: ("#475569", "#f1f5f9"),
     BADGE_REFERENCE_LINEAR: ("#64748b", "#f1f5f9"),
     BADGE_MEASUREMENT_RATE: ("#0369a1", "#e0f2fe"),
+    BADGE_ESTIMATE: ("#7e22ce", "#f3e8ff"),
+    BADGE_REFERENCE_BENCHMARK: ("#475569", "#f1f5f9"),
 }
 
 STATUS_BADGE_MAP: dict[str, str] = {
@@ -107,6 +116,7 @@ def inject_custom_css() -> None:
         }
         .metric-badge {
             display: inline-block;
+            white-space: nowrap;
             padding: 2px 8px;
             border-radius: 999px;
             font-size: 0.78rem;
@@ -403,13 +413,130 @@ def load_dashboard_analysis_cached(
     selected_channels: tuple[str, ...] | None,
     reference_date: str,
 ) -> DashboardAnalysisResult:
-    """画面 2（M-2）向けに選択講座・選択期間（＋先行6日）のみ SQL 取得し、世代＋上限付きでキャッシュする。"""
+    """画面 2（M-2）および画面 3（R-1）向けに選択講座・選択期間（＋先行6日）のみ SQL 取得し、世代＋上限付きでキャッシュする。"""
     return _load_dashboard_analysis_impl(
         db_path_str,
         term_id,
         start_date,
         end_date,
         selected_channels,
+        reference_date,
+        get_db_version_token(db_path_str),
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=32)
+def _load_funnel_auxiliary_impl(
+    db_path_str: str,
+    term_id: str,
+    reference_date: str,
+    db_version: tuple[int, int, int, int, int],
+) -> dict[str, object]:
+    _ = db_version
+    db_path = Path(db_path_str)
+    master_df = load_course_master(db_path)
+    term_rows = master_df[master_df["term_id"] == term_id]
+    if term_rows.empty:
+        return {
+            "term_channel_summaries": pd.DataFrame(),
+            "completed_overall_summaries": pd.DataFrame(),
+            "term_all_ch_daily_sessions": pd.DataFrame(columns=["date", "sessions"]),
+            "term_overall_actual_cvr": None,
+            "selected_period_ga4_days_full": 0,
+        }
+    term_row = term_rows.iloc[0]
+    course_id = str(term_row["course_id"])
+    lp = str(term_row["landing_page"])
+    rec_start = str(term_row["recruitment_start"])
+    rec_end = str(term_row["recruitment_end"])
+    eff_end = min(rec_end, reference_date) if rec_start <= reference_date else rec_end
+
+    # ベンチマーク対象の term_id（前回回＋完了済み他募集回）だけに絞って SQL 集約する
+    prev_row = find_previous_term(master_df, term_id)
+    completed_df = find_completed_terms(master_df, reference_date, exclude_term_id=term_id)
+    bench_ids: set[str] = set(str(t) for t in completed_df["term_id"])
+    if prev_row is not None:
+        bench_ids.add(str(prev_row["term_id"]))
+
+    term_channel_summaries = load_term_channel_funnel_summaries(
+        db_path, term_ids=sorted(bench_ids)
+    )
+    completed_overall_summaries = load_term_ga4_overall_summaries(
+        db_path, term_ids=[str(t) for t in completed_df["term_id"]]
+    )
+
+    # 量の視点用：募集期間全体（開始日〜基準日）の全チャネル日次セッションと実申込 CVR を算出
+    # M-2 と帰属条件を共通化：同一 LP の他募集回と重複する GA4 日を除外し、申込は (course_id, term_id) で照合する
+    ga4_term = load_ga4_daily(
+        db_path,
+        landing_page=lp,
+        start_date=rec_start,
+        end_date=eff_end,
+    )
+    excluded_overlap_days = 0
+    if not ga4_term.empty:
+        other_lp_terms = master_df[
+            (master_df["landing_page"] == lp) & (master_df["term_id"] != term_id)
+        ]
+        if not other_lp_terms.empty:
+            overlap_mask = pd.Series(False, index=ga4_term.index)
+            for other in other_lp_terms.itertuples(index=False):
+                overlap_mask = overlap_mask | (
+                    (ga4_term["date"] >= str(other.recruitment_start))
+                    & (ga4_term["date"] <= str(other.recruitment_end))
+                )
+            excluded_overlap_days = int(ga4_term.loc[overlap_mask, "date"].nunique())
+            if excluded_overlap_days > 0:
+                ga4_term = ga4_term[~overlap_mask].copy()
+
+    apps_term = load_applications_daily(
+        db_path,
+        term_id=term_id,
+        start_date=rec_start,
+        end_date=eff_end,
+    )
+    if not apps_term.empty and "course_id" in apps_term.columns:
+        apps_term = apps_term[apps_term["course_id"] == course_id].copy()
+
+    if not ga4_term.empty:
+        daily_sessions = (
+            ga4_term.groupby("date", as_index=False)["sessions"]
+            .sum()
+            .sort_values("date")
+            .reset_index(drop=True)
+        )
+    else:
+        daily_sessions = pd.DataFrame(columns=["date", "sessions"])
+
+    term_overall_actual_cvr: float | None = None
+    if not daily_sessions.empty and not apps_term.empty:
+        common_dates = set(daily_sessions["date"]) & set(apps_term["date"])
+        if common_dates:
+            c_apps = float(apps_term.loc[apps_term["date"].isin(common_dates), "applications"].sum())
+            c_sess = float(
+                daily_sessions.loc[daily_sessions["date"].isin(common_dates), "sessions"].sum()
+            )
+            if c_sess > 0:
+                term_overall_actual_cvr = c_apps / c_sess
+
+    return {
+        "term_channel_summaries": term_channel_summaries,
+        "completed_overall_summaries": completed_overall_summaries,
+        "term_all_ch_daily_sessions": daily_sessions,
+        "term_overall_actual_cvr": term_overall_actual_cvr,
+        "excluded_overlap_days": excluded_overlap_days,
+    }
+
+
+def load_funnel_auxiliary_cached(
+    db_path_str: str,
+    term_id: str,
+    reference_date: str,
+) -> dict[str, object]:
+    """画面 3（R-1 ファネル分析）の過去ベンチマーク・量の視点用データをインデックス検索・世代付きキャッシュで取得する。"""
+    return _load_funnel_auxiliary_impl(
+        db_path_str,
+        term_id,
         reference_date,
         get_db_version_token(db_path_str),
     )
@@ -470,3 +597,179 @@ def render_empty_db_guide(on_go_import: Callable[[], None]) -> None:
 def get_active_db_path() -> Path:
     """セッションまたはデフォルトの DB パスを返す（テスト時に差し替え可能）。"""
     return Path(st.session_state.get("db_path", str(DEFAULT_DB_PATH)))
+
+
+# =============================================================================
+# 画面 2（M-2）↔ 画面 3（R-1）共通：日付・粒度・フィルタ状態共有ヘルパー
+# =============================================================================
+
+
+def str_to_date(val: str) -> date:
+    return datetime.strptime(val, "%Y-%m-%d").date()
+
+
+def parse_date_range_selection(date_val: object) -> tuple[str | None, str | None]:
+    """st.date_input の戻り値（2日タプル・1日タプル・単日・空タプル・None）を安全に解釈する。"""
+    start_str: str | None = None
+    end_str: str | None = None
+    if isinstance(date_val, (tuple, list)):
+        if len(date_val) == 2 and isinstance(date_val[0], date) and isinstance(date_val[1], date):
+            start_str = date_val[0].strftime("%Y-%m-%d")
+            end_str = date_val[1].strftime("%Y-%m-%d")
+        elif len(date_val) == 1 and isinstance(date_val[0], date):
+            start_str = end_str = date_val[0].strftime("%Y-%m-%d")
+    elif isinstance(date_val, date):
+        start_str = end_str = date_val.strftime("%Y-%m-%d")
+
+    if start_str is not None and end_str is not None and start_str > end_str:
+        start_str, end_str = end_str, start_str
+    return start_str, end_str
+
+
+def compute_safe_out_of_period_bounds(
+    term_row: pd.Series,
+    master_df: pd.DataFrame,
+    lp_min_date: str | None,
+    lp_max_date: str | None,
+    eff_rec_end: str,
+) -> tuple[str, str]:
+    """同一 LP の別募集回と重ならない範囲で「募集期間外」の選択可能下限・上限日を算出する。"""
+    rec_start = str(term_row["recruitment_start"])
+    rec_end = str(term_row["recruitment_end"])
+    term_id = str(term_row["term_id"])
+    lp = str(term_row["landing_page"])
+
+    min_avail = min(rec_start, lp_min_date) if lp_min_date else rec_start
+    max_avail = max(eff_rec_end, lp_max_date) if lp_max_date else eff_rec_end
+
+    others = master_df[(master_df["landing_page"] == lp) & (master_df["term_id"] != term_id)]
+    if not others.empty:
+        prev_ends = [
+            str(r.recruitment_end)
+            for r in others.itertuples(index=False)
+            if str(r.recruitment_end) < rec_start
+        ]
+        if prev_ends:
+            prev_limit = (str_to_date(max(prev_ends)) + timedelta(days=1)).strftime("%Y-%m-%d")
+            min_avail = max(min_avail, min(prev_limit, rec_start))
+
+        next_starts = [
+            str(r.recruitment_start)
+            for r in others.itertuples(index=False)
+            if str(r.recruitment_start) > rec_end
+        ]
+        if next_starts:
+            next_limit = (str_to_date(min(next_starts)) - timedelta(days=1)).strftime("%Y-%m-%d")
+            max_avail = min(max_avail, max(next_limit, eff_rec_end))
+
+    return min_avail, max(min_avail, max_avail)
+
+
+def granularity_suffix(granularity: str, is_sessions: bool = False) -> str:
+    if granularity == GRANULARITY_ROLLING_7D:
+        return "（7日ローリング1日平均）" if is_sessions else "（7日ローリング合算）"
+    if granularity == GRANULARITY_WEEKLY:
+        return "（週次合計）" if is_sessions else "（週次合算）"
+    return "（日次）"
+
+
+def has_isolated_valid_point(y_series: pd.Series) -> bool:
+    """有効値が 1 点のみ、または前後に欠損が挟まれた孤立点がある場合に True を返す。"""
+    valid = pd.to_numeric(y_series, errors="coerce").notna().tolist()
+    n = len(valid)
+    for idx, is_ok in enumerate(valid):
+        if not is_ok:
+            continue
+        prev_ok = idx > 0 and valid[idx - 1]
+        next_ok = idx + 1 < n and valid[idx + 1]
+        if not prev_ok and not next_ok:
+            return True
+    return False
+
+
+def get_shared_date_range(
+    term_id: str,
+    include_out: bool,
+    min_avail: str,
+    max_avail: str,
+    default_start: str,
+    default_end: str,
+) -> tuple[date, date]:
+    """M-2 / R-1 間で共有されている選択期間を安全に取得する（範囲外はデフォルトへフォールバック）。"""
+    store: dict[str, tuple[str, str]] = st.session_state.get("shared_date_ranges", {})
+    key = f"{term_id}_{include_out}"
+    saved = store.get(key)
+    if saved and len(saved) == 2:
+        s_str, e_str = saved
+        if min_avail <= s_str <= max_avail and min_avail <= e_str <= max_avail and s_str <= e_str:
+            return (str_to_date(s_str), str_to_date(e_str))
+    return (str_to_date(default_start), str_to_date(default_end))
+
+
+def sanitize_date_range_state(
+    widget_key: str,
+    min_avail: str,
+    max_avail: str,
+    fallback_range: tuple[date, date],
+    force_reset: bool = False,
+) -> None:
+    """st.date_input 描画前にセッション値を現在の上下限で検証し、範囲外なら安全値へ再設定する（Streamlit 例外防止）。"""
+    if force_reset or widget_key not in st.session_state:
+        st.session_state[widget_key] = fallback_range
+        return
+
+    cur = st.session_state[widget_key]
+    if cur is None or (isinstance(cur, (tuple, list)) and len(cur) == 0):
+        # ユーザーが入力欄を意図的にクリアした状態はそのまま許可する
+        return
+
+    min_d = str_to_date(min_avail)
+    max_d = str_to_date(max_avail)
+    if isinstance(cur, date):
+        if not (min_d <= cur <= max_d):
+            st.session_state[widget_key] = fallback_range
+        return
+    if isinstance(cur, (tuple, list)):
+        if all(isinstance(v, date) and (min_d <= v <= max_d) for v in cur):
+            return
+    st.session_state[widget_key] = fallback_range
+
+
+def save_shared_date_range(term_id: str, include_out: bool, start_str: str | None, end_str: str | None) -> None:
+    if start_str is None or end_str is None:
+        return
+    store: dict[str, tuple[str, str]] = dict(st.session_state.get("shared_date_ranges", {}))
+    store[f"{term_id}_{include_out}"] = (start_str, end_str)
+    st.session_state["shared_date_ranges"] = store
+
+
+def get_shared_include_out(term_id: str) -> bool:
+    store: dict[str, bool] = st.session_state.get("shared_include_out", {})
+    return bool(store.get(term_id, False))
+
+
+def save_shared_include_out(term_id: str, value: bool) -> None:
+    store: dict[str, bool] = dict(st.session_state.get("shared_include_out", {}))
+    store[term_id] = bool(value)
+    st.session_state["shared_include_out"] = store
+
+
+def get_shared_channels(term_id: str, available_channels: list[str]) -> list[str]:
+    store: dict[str, list[str]] = st.session_state.get("shared_channels", {})
+    if term_id in store:
+        return [c for c in store[term_id] if c in available_channels]
+    return list(available_channels)
+
+
+def save_shared_channels(term_id: str, selected_channels: list[str]) -> None:
+    store: dict[str, list[str]] = dict(st.session_state.get("shared_channels", {}))
+    store[term_id] = list(selected_channels)
+    st.session_state["shared_channels"] = store
+
+
+def get_shared_granularity() -> str:
+    return str(st.session_state.get("shared_granularity", GRANULARITY_ROLLING_7D))
+
+
+def save_shared_granularity(granularity: str) -> None:
+    st.session_state["shared_granularity"] = str(granularity)

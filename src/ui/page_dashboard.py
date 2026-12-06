@@ -54,12 +54,23 @@ from src.ui.components import (
     fmt_pct,
     fmt_signed_pct_pt,
     get_active_db_path,
+    get_shared_channels,
+    get_shared_date_range,
+    get_shared_granularity,
+    get_shared_include_out,
     load_dashboard_analysis_cached,
     load_sidebar_context_cached,
     load_term_filter_meta_cached,
     render_empty_db_guide,
     render_section_header,
+    sanitize_date_range_state,
+    save_shared_channels,
+    save_shared_date_range,
+    save_shared_granularity,
+    save_shared_include_out,
 )
+
+PAGE_ID_DASHBOARD = "dashboard"
 
 
 def _str_to_date(val: str) -> date:
@@ -190,7 +201,10 @@ def _has_isolated_valid_point(y_series: pd.Series) -> bool:
     return False
 
 
-def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
+def render_page_dashboard(
+    on_go_import: Callable[[], None],
+    on_open_funnel: Callable[[str], None] | None = None,
+) -> None:
     """画面 2：流入チャネル別時系列ダッシュボードを描画する。"""
     st.title("📈 流入チャネル別 時系列ダッシュボード")
 
@@ -204,21 +218,26 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
     master_df: pd.DataFrame = ctx["master"]  # type: ignore[assignment]
     ref_date = str(summary["reference_date"])
 
-    # --- 共通フィルター（① 講座 ・ ② 集計期間：全セクションに連動） ---
+    # --- 共通フィルター（① 講座 ・ ② 集計期間：全セクションに連動、R-1 と状態共有） ---
     term_ids = list(master_df["term_id"])
     term_labels = {
         str(r.term_id): f"{r.course_name} ({r.term_id}｜{r.recruitment_start}〜{r.recruitment_end})"
         for r in master_df.itertuples(index=False)
     }
 
+    just_entered = st.session_state.get("last_rendered_page") != PAGE_ID_DASHBOARD
+    st.session_state["last_rendered_page"] = PAGE_ID_DASHBOARD
+
     if "pending_term_id" in st.session_state:
         pending_tid = st.session_state.pop("pending_term_id")
         if pending_tid in term_ids:
             st.session_state["dashboard_term_select"] = pending_tid
+            st.session_state["selected_term_id"] = pending_tid
 
     default_term = st.session_state.get("selected_term_id")
     if (
-        "dashboard_term_select" not in st.session_state
+        just_entered
+        or "dashboard_term_select" not in st.session_state
         or st.session_state["dashboard_term_select"] not in term_ids
     ):
         st.session_state["dashboard_term_select"] = (
@@ -267,6 +286,8 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             default_end = common_max
 
         include_out_key = f"include_out_{selected_term_id}"
+        if just_entered or include_out_key not in st.session_state:
+            st.session_state[include_out_key] = get_shared_include_out(selected_term_id)
         include_out_current = bool(st.session_state.get(include_out_key, False))
         if include_out_current:
             min_avail, max_avail = _compute_safe_out_of_period_bounds(
@@ -280,22 +301,39 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
             min_avail = rec_start
             max_avail = max(rec_start, eff_rec_end)
 
+        date_key = f"date_range_{selected_term_id}_{include_out_current}"
+        shared_range = get_shared_date_range(
+            term_id=selected_term_id,
+            include_out=include_out_current,
+            min_avail=min_avail,
+            max_avail=max_avail,
+            default_start=rec_start,
+            default_end=default_end,
+        )
+        sanitize_date_range_state(
+            widget_key=date_key,
+            min_avail=min_avail,
+            max_avail=max_avail,
+            fallback_range=shared_range,
+            force_reset=just_entered,
+        )
+
         with f_col2:
             date_val = st.date_input(
                 "② 集計期間を選択",
-                value=(_str_to_date(rec_start), _str_to_date(default_end)),
                 min_value=_str_to_date(min_avail),
                 max_value=_str_to_date(max_avail),
-                key=f"date_range_{selected_term_id}_{include_out_current}",
+                key=date_key,
             )
             start_str, end_str = _parse_date_range_selection(date_val)
+            save_shared_date_range(selected_term_id, include_out_current, start_str, end_str)
 
-        st.checkbox(
+        new_include_out = st.checkbox(
             "募集期間外のトラフィックも含めて期間選択可能にする（デフォルト OFF）",
-            value=False,
             key=include_out_key,
             help="募集期間外は申込フォーム閉鎖中のため本申込 0 件です。同一 LP を使う別募集回の期間は混入防止のため自動で除外されます。",
         )
+        save_shared_include_out(selected_term_id, bool(new_include_out))
 
     if start_str is None or end_str is None:
         st.info("集計期間が未選択です。上の **「② 集計期間を選択」** から開始日・終了日を選択してください。")
@@ -311,28 +349,39 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         else set(ALL_KNOWN_CHANNELS),
         key=lambda c: ALL_KNOWN_CHANNELS.index(c) if c in ALL_KNOWN_CHANNELS else 999,
     )
+    ch_key = f"channels_{selected_term_id}"
+    if just_entered or ch_key not in st.session_state:
+        st.session_state[ch_key] = get_shared_channels(selected_term_id, available_channels)
+
+    gran_key = "dashboard_granularity_radio"
+    if just_entered or gran_key not in st.session_state:
+        shared_g = get_shared_granularity()
+        st.session_state[gran_key] = (
+            shared_g if shared_g in GRANULARITY_OPTIONS else GRANULARITY_ROLLING_7D
+        )
+
     with st.container(border=True, key="card_dash_filter_channel"):
         ch_col, gr_col = st.columns([3, 2])
         with ch_col:
             selected_channels = st.multiselect(
                 "③ 流入チャネルで絞り込み（下の変化サマリー・セクション B・C に連動）",
                 options=available_channels,
-                default=available_channels,
-                key=f"channels_{selected_term_id}",
+                key=ch_key,
             )
+            save_shared_channels(selected_term_id, selected_channels)
         with gr_col:
             granularity = st.radio(
                 "④ グラフの表示粒度（セクション B・C 共通）",
                 options=list(GRANULARITY_OPTIONS),
                 format_func=lambda g: GRANULARITY_LABELS[g],
                 horizontal=True,
-                index=0,
-                key="dashboard_granularity_radio",
+                key=gran_key,
                 help=(
                     "7 日ローリング合算は単純な日次率の平均ではなく「直近 7 日合計分子 ÷ 直近 7 日合計分母」で算出します"
                     "（欠損日は両側除外・欠損当日は空白保持）。"
                 ),
             )
+            save_shared_granularity(granularity)
         gran_caption_slot = st.empty()
 
     res = load_dashboard_analysis_cached(
@@ -409,7 +458,11 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
         k3.metric(
             "全体実申込 CVR",
             fmt_pct(res.overall.overall_actual_cvr, 2, LABEL_NOT_CALCULABLE),
-            help="計算式: 申込システム実数 ÷ GA4 合計セッション数（両データ共通日で照合）。下のチャネル別 GA4 CVR とは定義が異なります。",
+            help=(
+                "計算式: 申込システム実数 ÷ GA4 合計セッション数（募集期間外セッションも含み、募集期間内の片側欠損日のみ除外）。"
+                if res.overall.includes_out_of_period
+                else "計算式: 申込システム実数 ÷ GA4 合計セッション数（両データ共通日で照合）。下のチャネル別 GA4 CVR とは定義が異なります。"
+            ),
         )
         ad_cost_display = (
             LABEL_MISSING
@@ -462,7 +515,15 @@ def render_page_dashboard(on_go_import: Callable[[], None]) -> None:
     # セクション B・C（それぞれ独立した白カード ＋ @st.fragment で部分再描画）
     # =========================================================================
     with st.container(border=True, key="card_dash_sec_b"):
-        _render_section_b(res, course_name, period_label, granularity)
+        _render_section_b(
+            res,
+            course_name,
+            period_label,
+            granularity,
+            on_open_funnel=(
+                (lambda: on_open_funnel(selected_term_id)) if on_open_funnel is not None else None
+            ),
+        )
 
     with st.container(border=True, key="card_dash_sec_c"):
         _render_section_c_fragment(res, course_name, period_label, selected_channels, granularity)
@@ -586,6 +647,7 @@ def _render_section_b(
     course_name: str,
     period_label: str,
     granularity: str,
+    on_open_funnel: Callable[[], None] | None = None,
 ) -> None:
     """セクション B：流入チャネル別アクセス・3 段階 CVR（すべて GA4 計測値）。
 
@@ -618,6 +680,14 @@ def _render_section_b(
     _render_section_b_cvr_fragment(
         ch_src_df, granularity, res.overall.start_date, res.calendar_gap_dates
     )
+    if on_open_funnel is not None:
+        if st.button(
+            "🔍 段階別に詳しく見る（ファネル分析へ）",
+            key="dashboard_open_funnel_btn",
+            help="選択中の講座・期間・チャネル・粒度のまま、R-1 ファネル分析画面（上下 2 段連動推移・構成比ギャップ・入口ボリューム診断）を開きます。",
+        ):
+            on_open_funnel()
+            st.rerun()
 
     # -------------------------------------------------------------------------
     # チャネル別期間集計表（常設）＋ 日次詳細テーブル（遅延描画フラグメント）

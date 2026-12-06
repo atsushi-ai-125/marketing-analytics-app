@@ -499,6 +499,116 @@ def load_term_common_max_date(
     return str(row[0]) if row and row[0] else None
 
 
+def load_term_channel_funnel_summaries(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    term_ids: Iterable[str] | None = None,
+) -> pd.DataFrame:
+    """募集回 × チャネル単位の募集期間内 GA4 ファネル合計を SQL インデックスレンジ検索で集約する（R-1 ベンチマーク用）。"""
+    init_db(db_path)
+    params: list[object] = []
+    term_filter = ""
+    if term_ids is not None:
+        tid_list = [str(t) for t in term_ids]
+        if not tid_list:
+            return pd.DataFrame(
+                columns=[
+                    "term_id",
+                    "course_id",
+                    "channel_group",
+                    "sessions",
+                    "form_start",
+                    "application_submit",
+                ]
+            )
+        placeholders = ", ".join("?" for _ in tid_list)
+        term_filter = f"AND m.term_id IN ({placeholders})"
+        params.extend(tid_list)
+
+    # CROSS JOIN で小テーブル course_master を外ループ固定し、idx_ga4_daily_lp_date のレンジ検索を使う
+    # 同一 LP の他募集回と募集期間が重複する日は M-2 と同様に両回集計から除外する
+    sql = f"""
+        SELECT
+            m.term_id,
+            m.course_id,
+            g.channel_group,
+            SUM(g.sessions) AS sessions,
+            SUM(g.form_start) AS form_start,
+            SUM(g.application_submit) AS application_submit
+        FROM course_master m
+        CROSS JOIN ga4_daily g
+        WHERE g.landing_page = m.landing_page
+          AND g.date >= m.recruitment_start
+          AND g.date <= m.recruitment_end
+          AND NOT EXISTS (
+              SELECT 1
+              FROM course_master m2
+              WHERE m2.landing_page = m.landing_page
+                AND m2.term_id != m.term_id
+                AND g.date >= m2.recruitment_start
+                AND g.date <= m2.recruitment_end
+          )
+          {term_filter}
+        GROUP BY m.term_id, m.course_id, g.channel_group
+        ORDER BY m.term_id ASC, g.channel_group ASC
+    """
+    with get_connection(db_path) as conn:
+        return pd.read_sql_query(sql, conn, params=params)
+
+
+def load_term_ga4_overall_summaries(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    term_ids: Iterable[str] | None = None,
+) -> pd.DataFrame:
+    """募集回ごとの募集期間内 GA4 稼働日数・合計セッション等を SQL で軽量集約する（R-1 量の視点・参考値用）。"""
+    init_db(db_path)
+    params: list[object] = []
+    term_filter = ""
+    if term_ids is not None:
+        tid_list = [str(t) for t in term_ids]
+        if not tid_list:
+            return pd.DataFrame(
+                columns=[
+                    "term_id",
+                    "course_id",
+                    "active_days",
+                    "sessions",
+                    "form_start",
+                    "application_submit",
+                ]
+            )
+        placeholders = ", ".join("?" for _ in tid_list)
+        term_filter = f"AND m.term_id IN ({placeholders})"
+        params.extend(tid_list)
+
+    sql = f"""
+        SELECT
+            m.term_id,
+            m.course_id,
+            COUNT(DISTINCT g.date) AS active_days,
+            SUM(g.sessions) AS sessions,
+            SUM(g.form_start) AS form_start,
+            SUM(g.application_submit) AS application_submit
+        FROM course_master m
+        CROSS JOIN ga4_daily g
+        WHERE g.landing_page = m.landing_page
+          AND g.date >= m.recruitment_start
+          AND g.date <= m.recruitment_end
+          AND NOT EXISTS (
+              SELECT 1
+              FROM course_master m2
+              WHERE m2.landing_page = m.landing_page
+                AND m2.term_id != m.term_id
+                AND g.date >= m2.recruitment_start
+                AND g.date <= m2.recruitment_end
+          )
+          {term_filter}
+        GROUP BY m.term_id, m.course_id
+        ORDER BY m.term_id ASC
+    """
+    with get_connection(db_path) as conn:
+        return pd.read_sql_query(sql, conn, params=params)
+
+
 def load_import_logs(
     db_path: Path | str = DEFAULT_DB_PATH,
     limit: int = 30,
