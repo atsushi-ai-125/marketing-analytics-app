@@ -10,7 +10,13 @@ from typing import Iterable
 
 import pandas as pd
 
-from src.db.schema import DEFAULT_DB_PATH, get_connection, init_db
+from src.db.schema import (
+    DEFAULT_DB_PATH,
+    get_connection,
+    get_read_transaction,
+    get_write_transaction,
+    init_db,
+)
 
 JST = timezone(timedelta(hours=9))
 
@@ -49,12 +55,11 @@ def _count_existing_keys(
     return sum(1 for k in key_tuples if k in existing_keys)
 
 
-def upsert_course_master(
+def upsert_course_master_in_conn(
+    conn,
     df: pd.DataFrame,
-    db_path: Path | str = DEFAULT_DB_PATH,
 ) -> UpsertStats:
-    """course_master を論理主キー (term_id) で冪等 UPSERT する。"""
-    init_db(db_path)
+    """既存トランザクション内で course_master を論理主キー (term_id) により冪等 UPSERT する。"""
     records = [
         (
             str(r.term_id),
@@ -71,31 +76,39 @@ def upsert_course_master(
         for r in df.itertuples(index=False)
     ]
     key_tuples = [(rec[0],) for rec in records]
-    with get_connection(db_path) as conn:
-        existing = _count_existing_keys(conn, "course_master", ("term_id",), key_tuples)
-        conn.executemany(
-            """
-            INSERT INTO course_master (
-                term_id, course_id, course_name, landing_page, term_name,
-                recruitment_start, recruitment_end, course_start,
-                target_applications, ad_budget_jpy
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(term_id) DO UPDATE SET
-                course_id = excluded.course_id,
-                course_name = excluded.course_name,
-                landing_page = excluded.landing_page,
-                term_name = excluded.term_name,
-                recruitment_start = excluded.recruitment_start,
-                recruitment_end = excluded.recruitment_end,
-                course_start = excluded.course_start,
-                target_applications = excluded.target_applications,
-                ad_budget_jpy = excluded.ad_budget_jpy
-            """,
-            records,
-        )
-        conn.commit()
+    existing = _count_existing_keys(conn, "course_master", ("term_id",), key_tuples)
+    conn.executemany(
+        """
+        INSERT INTO course_master (
+            term_id, course_id, course_name, landing_page, term_name,
+            recruitment_start, recruitment_end, course_start,
+            target_applications, ad_budget_jpy
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(term_id) DO UPDATE SET
+            course_id = excluded.course_id,
+            course_name = excluded.course_name,
+            landing_page = excluded.landing_page,
+            term_name = excluded.term_name,
+            recruitment_start = excluded.recruitment_start,
+            recruitment_end = excluded.recruitment_end,
+            course_start = excluded.course_start,
+            target_applications = excluded.target_applications,
+            ad_budget_jpy = excluded.ad_budget_jpy
+        """,
+        records,
+    )
     total = len(records)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
+
+
+def upsert_course_master(
+    df: pd.DataFrame,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> UpsertStats:
+    """course_master を論理主キー (term_id) で冪等 UPSERT する。"""
+    init_db(db_path)
+    with get_write_transaction(db_path) as conn:
+        return upsert_course_master_in_conn(conn, df)
 
 
 def insert_course_master_in_conn(
@@ -132,9 +145,8 @@ def insert_course_master_record(
 ) -> None:
     """course_master へ単一レコードを新規登録する（既存 term_id がある場合は IntegrityError）。"""
     init_db(db_path)
-    with get_connection(db_path) as conn:
+    with get_write_transaction(db_path) as conn:
         insert_course_master_in_conn(conn, record)
-        conn.commit()
 
 
 def update_course_master_in_conn(
@@ -201,12 +213,10 @@ def update_course_master_record(
     戻り値: (対象行を更新したか, 同一講座の他回を同期更新した件数)
     """
     init_db(db_path)
-    with get_connection(db_path) as conn:
-        updated, synced_others = update_course_master_in_conn(
+    with get_write_transaction(db_path) as conn:
+        return update_course_master_in_conn(
             conn, record, sync_course_name=sync_course_name
         )
-        conn.commit()
-    return updated, synced_others
 
 
 def delete_course_master_in_conn(
@@ -227,10 +237,8 @@ def delete_course_master_record(
 ) -> bool:
     """course_master から指定 term_id のレコードを削除する。"""
     init_db(db_path)
-    with get_connection(db_path) as conn:
-        deleted = delete_course_master_in_conn(conn, term_id)
-        conn.commit()
-        return deleted
+    with get_write_transaction(db_path) as conn:
+        return delete_course_master_in_conn(conn, term_id)
 
 
 def load_course_master_in_conn(conn) -> pd.DataFrame:
@@ -247,13 +255,66 @@ def load_course_master_in_conn(conn) -> pd.DataFrame:
     )
 
 
+def get_source_max_dates_in_conn(conn) -> dict[str, str | None]:
+    """既存コネクションからデータ源ごとの業務有効最新日（マスタ紐づきかつ募集期間内）を高速取得する。
+
+    未登録 term_id・未紐づけ LP・募集期間外の異常未来日（例: 2036-01-01）が基準日や
+    募集回ステータス（募集中／終了）を汚染しないよう、course_master に紐づく募集期間内レコードのみを
+    業務基準日の算出対象とする。該当レコードが 0 件のデータ源は None を返す。
+    """
+    has_master = conn.execute("SELECT EXISTS(SELECT 1 FROM course_master)").fetchone()[0]
+    if not has_master:
+        return {
+            "applications_daily": None,
+            "ga4_daily": None,
+            "ads_daily": None,
+        }
+
+    # マスタ紐づき かつ 募集期間内（CROSS JOIN + 複合インデックスレンジ検索）
+    app_row = conn.execute(
+        """
+        SELECT MAX(a.date)
+        FROM course_master m
+        CROSS JOIN applications_daily a
+        WHERE a.term_id = m.term_id
+          AND a.course_id = m.course_id
+          AND a.date >= m.recruitment_start
+          AND a.date <= m.recruitment_end
+        """
+    ).fetchone()
+    ga4_row = conn.execute(
+        """
+        SELECT MAX(g.date)
+        FROM course_master m
+        CROSS JOIN ga4_daily g
+        WHERE g.landing_page = m.landing_page
+          AND g.date >= m.recruitment_start
+          AND g.date <= m.recruitment_end
+        """
+    ).fetchone()
+    ad_row = conn.execute(
+        """
+        SELECT MAX(d.date)
+        FROM course_master m
+        CROSS JOIN ads_daily d
+        WHERE d.term_id = m.term_id
+          AND d.course_id = m.course_id
+          AND d.date >= m.recruitment_start
+          AND d.date <= m.recruitment_end
+        """
+    ).fetchone()
+
+    return {
+        "applications_daily": str(app_row[0]) if app_row and app_row[0] else None,
+        "ga4_daily": str(ga4_row[0]) if ga4_row and ga4_row[0] else None,
+        "ads_daily": str(ad_row[0]) if ad_row and ad_row[0] else None,
+    }
+
+
 def get_reference_date_in_conn(conn) -> str | None:
-    """既存コネクションから基準日（最新日）を取得する。"""
-    dates: list[str] = []
-    for table in ("applications_daily", "ga4_daily", "ads_daily"):
-        row = conn.execute(f"SELECT MAX(date) FROM {table}").fetchone()
-        if row and row[0]:
-            dates.append(str(row[0]))
+    """既存コネクションから安全な基準日（マスタ紐づき有効実績の最新日）を取得する。"""
+    source_max = get_source_max_dates_in_conn(conn)
+    dates = [d for d in source_max.values() if d]
     return max(dates) if dates else None
 
 
@@ -380,12 +441,11 @@ def load_master_edit_logs(
         )
 
 
-def upsert_ga4_daily(
+def upsert_ga4_daily_in_conn(
+    conn,
     df: pd.DataFrame,
-    db_path: Path | str = DEFAULT_DB_PATH,
 ) -> UpsertStats:
-    """ga4_daily を論理主キー (date, landing_page, channel_group) で冪等 UPSERT する。"""
-    init_db(db_path)
+    """既存トランザクション内で ga4_daily を論理主キー (date, landing_page, channel_group) により冪等 UPSERT する。"""
     records = [
         (
             str(r.date),
@@ -401,37 +461,44 @@ def upsert_ga4_daily(
         for r in df.itertuples(index=False)
     ]
     key_tuples = [(rec[0], rec[1], rec[2]) for rec in records]
-    with get_connection(db_path) as conn:
-        existing = _count_existing_keys(
-            conn, "ga4_daily", ("date", "landing_page", "channel_group"), key_tuples
-        )
-        conn.executemany(
-            """
-            INSERT INTO ga4_daily (
-                date, landing_page, channel_group, sessions, total_users,
-                new_users, engaged_sessions, form_start, application_submit
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(date, landing_page, channel_group) DO UPDATE SET
-                sessions = excluded.sessions,
-                total_users = excluded.total_users,
-                new_users = excluded.new_users,
-                engaged_sessions = excluded.engaged_sessions,
-                form_start = excluded.form_start,
-                application_submit = excluded.application_submit
-            """,
-            records,
-        )
-        conn.commit()
+    existing = _count_existing_keys(
+        conn, "ga4_daily", ("date", "landing_page", "channel_group"), key_tuples
+    )
+    conn.executemany(
+        """
+        INSERT INTO ga4_daily (
+            date, landing_page, channel_group, sessions, total_users,
+            new_users, engaged_sessions, form_start, application_submit
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(date, landing_page, channel_group) DO UPDATE SET
+            sessions = excluded.sessions,
+            total_users = excluded.total_users,
+            new_users = excluded.new_users,
+            engaged_sessions = excluded.engaged_sessions,
+            form_start = excluded.form_start,
+            application_submit = excluded.application_submit
+        """,
+        records,
+    )
     total = len(records)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 
-def upsert_ads_daily(
+def upsert_ga4_daily(
     df: pd.DataFrame,
     db_path: Path | str = DEFAULT_DB_PATH,
 ) -> UpsertStats:
-    """ads_daily を論理主キー (date, platform, campaign_name) で冪等 UPSERT する。"""
+    """ga4_daily を論理主キー (date, landing_page, channel_group) で冪等 UPSERT する。"""
     init_db(db_path)
+    with get_write_transaction(db_path) as conn:
+        return upsert_ga4_daily_in_conn(conn, df)
+
+
+def upsert_ads_daily_in_conn(
+    conn,
+    df: pd.DataFrame,
+) -> UpsertStats:
+    """既存トランザクション内で ads_daily を論理主キー (date, platform, campaign_name) により冪等 UPSERT する。"""
     records = [
         (
             str(r.date),
@@ -447,37 +514,44 @@ def upsert_ads_daily(
         for r in df.itertuples(index=False)
     ]
     key_tuples = [(rec[0], rec[1], rec[2]) for rec in records]
-    with get_connection(db_path) as conn:
-        existing = _count_existing_keys(
-            conn, "ads_daily", ("date", "platform", "campaign_name"), key_tuples
-        )
-        conn.executemany(
-            """
-            INSERT INTO ads_daily (
-                date, platform, campaign_name, course_id, term_id,
-                impressions, clicks, cost_jpy, platform_conversions
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(date, platform, campaign_name) DO UPDATE SET
-                course_id = excluded.course_id,
-                term_id = excluded.term_id,
-                impressions = excluded.impressions,
-                clicks = excluded.clicks,
-                cost_jpy = excluded.cost_jpy,
-                platform_conversions = excluded.platform_conversions
-            """,
-            records,
-        )
-        conn.commit()
+    existing = _count_existing_keys(
+        conn, "ads_daily", ("date", "platform", "campaign_name"), key_tuples
+    )
+    conn.executemany(
+        """
+        INSERT INTO ads_daily (
+            date, platform, campaign_name, course_id, term_id,
+            impressions, clicks, cost_jpy, platform_conversions
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(date, platform, campaign_name) DO UPDATE SET
+            course_id = excluded.course_id,
+            term_id = excluded.term_id,
+            impressions = excluded.impressions,
+            clicks = excluded.clicks,
+            cost_jpy = excluded.cost_jpy,
+            platform_conversions = excluded.platform_conversions
+        """,
+        records,
+    )
     total = len(records)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 
-def upsert_applications_daily(
+def upsert_ads_daily(
     df: pd.DataFrame,
     db_path: Path | str = DEFAULT_DB_PATH,
 ) -> UpsertStats:
-    """applications_daily を論理主キー (date, course_id, term_id) で冪等 UPSERT する。"""
+    """ads_daily を論理主キー (date, platform, campaign_name) で冪等 UPSERT する。"""
     init_db(db_path)
+    with get_write_transaction(db_path) as conn:
+        return upsert_ads_daily_in_conn(conn, df)
+
+
+def upsert_applications_daily_in_conn(
+    conn,
+    df: pd.DataFrame,
+) -> UpsertStats:
+    """既存トランザクション内で applications_daily を論理主キー (date, course_id, term_id) により冪等 UPSERT する。"""
     records = [
         (
             str(r.date),
@@ -488,23 +562,31 @@ def upsert_applications_daily(
         for r in df.itertuples(index=False)
     ]
     key_tuples = [(rec[0], rec[1], rec[2]) for rec in records]
-    with get_connection(db_path) as conn:
-        existing = _count_existing_keys(
-            conn, "applications_daily", ("date", "course_id", "term_id"), key_tuples
-        )
-        conn.executemany(
-            """
-            INSERT INTO applications_daily (
-                date, course_id, term_id, applications
-            ) VALUES (?, ?, ?, ?)
-            ON CONFLICT(date, course_id, term_id) DO UPDATE SET
-                applications = excluded.applications
-            """,
-            records,
-        )
-        conn.commit()
+    existing = _count_existing_keys(
+        conn, "applications_daily", ("date", "course_id", "term_id"), key_tuples
+    )
+    conn.executemany(
+        """
+        INSERT INTO applications_daily (
+            date, course_id, term_id, applications
+        ) VALUES (?, ?, ?, ?)
+        ON CONFLICT(date, course_id, term_id) DO UPDATE SET
+            applications = excluded.applications
+        """,
+        records,
+    )
     total = len(records)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
+
+
+def upsert_applications_daily(
+    df: pd.DataFrame,
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> UpsertStats:
+    """applications_daily を論理主キー (date, course_id, term_id) で冪等 UPSERT する。"""
+    init_db(db_path)
+    with get_write_transaction(db_path) as conn:
+        return upsert_applications_daily_in_conn(conn, df)
 
 
 def insert_import_log_in_conn(
@@ -549,7 +631,7 @@ def log_import(
 ) -> None:
     """データ取り込み・マスタ編集履歴を import_logs へ記録する。"""
     init_db(db_path)
-    with get_connection(db_path) as conn:
+    with get_write_transaction(db_path) as conn:
         insert_import_log_in_conn(
             conn=conn,
             dataset_type=dataset_type,
@@ -559,7 +641,6 @@ def log_import(
             warnings=warnings,
             warning_count=warning_count,
         )
-        conn.commit()
 
 
 def load_course_master(db_path: Path | str = DEFAULT_DB_PATH) -> pd.DataFrame:
@@ -726,18 +807,48 @@ def load_ga4_daily_presence_summary(
 def load_ads_daily_for_progress(
     db_path: Path | str = DEFAULT_DB_PATH,
 ) -> pd.DataFrame:
-    """画面 1（目標進捗一覧）向けに、広告実績を (term_id, course_id, date, platform) 単位へ SQL 集約する。"""
+    """画面 1（目標進捗一覧）向けに、募集期間内の広告実績を (term_id, course_id, date, platform) 単位へ SQL 集約する。"""
+    init_db(db_path)
+    # CROSS JOIN で小テーブル course_master を外ループ固定し、
+    # idx_ads_daily_term_date_platform のレンジ検索で募集期間内のみを集約する
+    sql = """
+        SELECT
+            d.date,
+            d.course_id,
+            d.term_id,
+            d.platform,
+            SUM(d.cost_jpy) AS cost_jpy
+        FROM course_master m
+        CROSS JOIN ads_daily d
+        WHERE d.term_id = m.term_id
+          AND d.course_id = m.course_id
+          AND d.date >= m.recruitment_start
+          AND d.date <= m.recruitment_end
+        GROUP BY d.term_id, d.course_id, d.date, d.platform
+        ORDER BY d.date ASC, d.term_id ASC, d.platform ASC
+    """
+    with get_connection(db_path) as conn:
+        return pd.read_sql_query(sql, conn)
+
+
+def load_applications_daily_for_progress(
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> pd.DataFrame:
+    """画面 1（目標進捗一覧）向けに、マスタ紐づきかつ募集期間内の申込実績のみをインデックス検索で取得する。"""
     init_db(db_path)
     sql = """
         SELECT
-            date,
-            course_id,
-            term_id,
-            platform,
-            SUM(cost_jpy) AS cost_jpy
-        FROM ads_daily
-        GROUP BY term_id, course_id, date, platform
-        ORDER BY date ASC, term_id ASC, platform ASC
+            a.date,
+            a.course_id,
+            a.term_id,
+            a.applications
+        FROM course_master m
+        CROSS JOIN applications_daily a
+        WHERE a.term_id = m.term_id
+          AND a.course_id = m.course_id
+          AND a.date >= m.recruitment_start
+          AND a.date <= m.recruitment_end
+        ORDER BY a.date ASC, a.term_id ASC
     """
     with get_connection(db_path) as conn:
         return pd.read_sql_query(sql, conn)
@@ -781,9 +892,9 @@ def load_term_common_max_date(
     start_date: str = "",
     end_date: str = "",
 ) -> str | None:
-    """募集期間内において申込実績と GA4 の両方に同じ日付が存在する共通最新日を SQL で取得する。"""
+    """募集期間内において申込実績と当該募集回へ帰属可能な GA4 の両方に同じ日付が存在する共通最新日を SQL で取得する。"""
     init_db(db_path)
-    with get_connection(db_path) as conn:
+    with get_read_transaction(db_path) as conn:
         row = conn.execute(
             """
             SELECT MAX(a.date)
@@ -797,11 +908,350 @@ def load_term_common_max_date(
                   FROM ga4_daily g
                   WHERE g.landing_page = ?
                     AND g.date = a.date
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM course_master m2
+                        WHERE m2.landing_page = g.landing_page
+                          AND m2.term_id != ?
+                          AND g.date >= m2.recruitment_start
+                          AND g.date <= m2.recruitment_end
+                    )
               )
             """,
-            (term_id, course_id, start_date, end_date, landing_page),
+            (term_id, course_id, start_date, end_date, landing_page, term_id),
         ).fetchone()
     return str(row[0]) if row and row[0] else None
+
+
+def load_term_source_max_dates(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    course_id: str = "",
+    term_id: str = "",
+    landing_page: str = "",
+    start_date: str = "",
+    end_date: str = "",
+) -> dict[str, str | None]:
+    """募集期間内における申込・帰属可能 GA4・広告それぞれの最新日を同一スナップショットで取得する。"""
+    init_db(db_path)
+    with get_read_transaction(db_path) as conn:
+        app_row = conn.execute(
+            """
+            SELECT MAX(date)
+            FROM applications_daily
+            WHERE term_id = ? AND course_id = ? AND date >= ? AND date <= ?
+            """,
+            (term_id, course_id, start_date, end_date),
+        ).fetchone()
+        ga4_row = conn.execute(
+            """
+            SELECT MAX(g.date)
+            FROM ga4_daily g
+            WHERE g.landing_page = ?
+              AND g.date >= ?
+              AND g.date <= ?
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM course_master m2
+                  WHERE m2.landing_page = g.landing_page
+                    AND m2.term_id != ?
+                    AND g.date >= m2.recruitment_start
+                    AND g.date <= m2.recruitment_end
+              )
+            """,
+            (landing_page, start_date, end_date, term_id),
+        ).fetchone()
+        ad_row = conn.execute(
+            """
+            SELECT MAX(date)
+            FROM ads_daily
+            WHERE term_id = ? AND course_id = ? AND date >= ? AND date <= ?
+            """,
+            (term_id, course_id, start_date, end_date),
+        ).fetchone()
+    return {
+        "apps_max_date": str(app_row[0]) if app_row and app_row[0] else None,
+        "ga4_max_date": str(ga4_row[0]) if ga4_row and ga4_row[0] else None,
+        "ads_max_date": str(ad_row[0]) if ad_row and ad_row[0] else None,
+    }
+
+
+def term_has_any_in_period_data(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    course_id: str = "",
+    term_id: str = "",
+    landing_page: str = "",
+    start_date: str = "",
+    end_date: str = "",
+) -> bool:
+    """募集期間内（start_date〜end_date）に申込・GA4（LP到着ベース）・広告のいずれか 1 件以上存在するかを高速判定する。"""
+    if start_date > end_date:
+        return False
+    init_db(db_path)
+    with get_read_transaction(db_path) as conn:
+        if conn.execute(
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM applications_daily
+                WHERE term_id = ? AND course_id = ? AND date >= ? AND date <= ?
+            )
+            """,
+            (term_id, course_id, start_date, end_date),
+        ).fetchone()[0]:
+            return True
+        if conn.execute(
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM ga4_daily
+                WHERE landing_page = ? AND date >= ? AND date <= ?
+            )
+            """,
+            (landing_page, start_date, end_date),
+        ).fetchone()[0]:
+            return True
+        if conn.execute(
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM ads_daily
+                WHERE term_id = ? AND course_id = ? AND date >= ? AND date <= ?
+            )
+            """,
+            (term_id, course_id, start_date, end_date),
+        ).fetchone()[0]:
+            return True
+    return False
+
+
+def load_cross_check_sql_snapshot(
+    db_path: Path | str = DEFAULT_DB_PATH,
+) -> dict[str, object]:
+    """テーブル横断検証（M-1 run_post_import_checks）用の軽量スナップショットを SQL インデックス集約で一括取得する。
+
+    明示的な読み取りトランザクション（BEGIN DEFERRED）内で一連の SELECT を実行し、
+    4 テーブル間の時点不整合を防ぎつつ 100 万行級でも数秒以内に完了する構造とする。
+    """
+    init_db(db_path)
+    with get_read_transaction(db_path) as conn:
+        master_df = load_course_master_in_conn(conn)
+        has_ga4 = bool(conn.execute("SELECT EXISTS(SELECT 1 FROM ga4_daily)").fetchone()[0])
+        has_ads = bool(conn.execute("SELECT EXISTS(SELECT 1 FROM ads_daily)").fetchone()[0])
+        has_apps = bool(conn.execute("SELECT EXISTS(SELECT 1 FROM applications_daily)").fetchone()[0])
+
+        if master_df.empty:
+            return {
+                "master_df": master_df,
+                "reference_date": None,
+                "has_ga4": has_ga4,
+                "has_ads": has_ads,
+                "has_apps": has_apps,
+            }
+
+        ref_date = get_reference_date_in_conn(conn)
+
+        unknown_ads_terms = (
+            [
+                str(r[0])
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT d.term_id
+                    FROM ads_daily d
+                    LEFT JOIN course_master m ON m.term_id = d.term_id
+                    WHERE m.term_id IS NULL
+                    ORDER BY d.term_id ASC
+                    """
+                ).fetchall()
+            ]
+            if has_ads
+            else []
+        )
+        mismatched_ads = (
+            [
+                (str(r[0]), str(r[1]), str(r[2]))
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT d.course_id, d.term_id, m.course_id
+                    FROM ads_daily d
+                    INNER JOIN course_master m ON m.term_id = d.term_id
+                    WHERE d.course_id != m.course_id
+                    ORDER BY d.course_id ASC, d.term_id ASC
+                    """
+                ).fetchall()
+            ]
+            if has_ads
+            else []
+        )
+        unknown_app_terms = (
+            [
+                str(r[0])
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT a.term_id
+                    FROM applications_daily a
+                    LEFT JOIN course_master m ON m.term_id = a.term_id
+                    WHERE m.term_id IS NULL
+                    ORDER BY a.term_id ASC
+                    """
+                ).fetchall()
+            ]
+            if has_apps
+            else []
+        )
+        mismatched_apps = (
+            [
+                (str(r[0]), str(r[1]), str(r[2]))
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT a.course_id, a.term_id, m.course_id
+                    FROM applications_daily a
+                    INNER JOIN course_master m ON m.term_id = a.term_id
+                    WHERE a.course_id != m.course_id
+                    ORDER BY a.course_id ASC, a.term_id ASC
+                    """
+                ).fetchall()
+            ]
+            if has_apps
+            else []
+        )
+        unknown_lps = (
+            [
+                str(r[0])
+                for r in conn.execute(
+                    """
+                    SELECT DISTINCT g.landing_page
+                    FROM ga4_daily g
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM course_master m WHERE m.landing_page = g.landing_page
+                    )
+                    ORDER BY g.landing_page ASC
+                    """
+                ).fetchall()
+            ]
+            if has_ga4
+            else []
+        )
+
+        out_ads_count = (
+            int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM ads_daily d
+                    INNER JOIN course_master m ON m.term_id = d.term_id
+                    WHERE d.date < m.recruitment_start OR d.date > m.recruitment_end
+                    """
+                ).fetchone()[0]
+            )
+            if has_ads
+            else 0
+        )
+        out_apps_count = (
+            int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM applications_daily a
+                    INNER JOIN course_master m ON m.term_id = a.term_id
+                    WHERE a.date < m.recruitment_start OR a.date > m.recruitment_end
+                    """
+                ).fetchone()[0]
+            )
+            if has_apps
+            else 0
+        )
+
+        apps_dates_rows = (
+            conn.execute(
+                """
+                SELECT DISTINCT m.term_id, a.date
+                FROM course_master m
+                CROSS JOIN applications_daily a
+                WHERE a.term_id = m.term_id
+                  AND a.course_id = m.course_id
+                  AND a.date >= m.recruitment_start
+                  AND a.date <= m.recruitment_end
+                """
+            ).fetchall()
+            if has_apps
+            else []
+        )
+        ads_plat_dates_rows = (
+            conn.execute(
+                """
+                SELECT DISTINCT m.term_id, d.platform, d.date
+                FROM course_master m
+                CROSS JOIN ads_daily d
+                WHERE d.term_id = m.term_id
+                  AND d.course_id = m.course_id
+                  AND d.date >= m.recruitment_start
+                  AND d.date <= m.recruitment_end
+                """
+            ).fetchall()
+            if has_ads
+            else []
+        )
+        ga4_presence_rows = (
+            conn.execute(
+                """
+                SELECT
+                    g.landing_page,
+                    g.date,
+                    MAX(CASE WHEN g.form_start > 0 THEN 1 ELSE 0 END),
+                    MAX(
+                        CASE
+                            WHEN g.channel_group IN ('Paid Search', 'Paid Social') AND g.sessions > 0
+                            THEN 1 ELSE 0
+                        END
+                    )
+                FROM course_master m
+                CROSS JOIN ga4_daily g
+                WHERE g.landing_page = m.landing_page
+                  AND g.date >= m.recruitment_start
+                  AND g.date <= m.recruitment_end
+                GROUP BY g.landing_page, g.date
+                """
+            ).fetchall()
+            if has_ga4
+            else []
+        )
+
+        out_of_period_ga4 = 0
+        if has_ga4:
+            total_ga4 = int(conn.execute("SELECT COUNT(*) FROM ga4_daily").fetchone()[0])
+            in_period_ga4 = int(
+                conn.execute(
+                    """
+                    SELECT COUNT(*) FROM (
+                        SELECT DISTINCT g.date, g.landing_page, g.channel_group
+                        FROM course_master m
+                        CROSS JOIN ga4_daily g
+                        WHERE g.landing_page = m.landing_page
+                          AND g.date >= m.recruitment_start
+                          AND g.date <= m.recruitment_end
+                    )
+                    """
+                ).fetchone()[0]
+            )
+            out_of_period_ga4 = max(total_ga4 - in_period_ga4, 0)
+
+        return {
+            "master_df": master_df,
+            "reference_date": ref_date,
+            "has_ga4": has_ga4,
+            "has_ads": has_ads,
+            "has_apps": has_apps,
+            "unknown_ads_terms": unknown_ads_terms,
+            "mismatched_ads": mismatched_ads,
+            "unknown_app_terms": unknown_app_terms,
+            "mismatched_apps": mismatched_apps,
+            "unknown_lps": unknown_lps,
+            "out_ads_count": out_ads_count,
+            "out_apps_count": out_apps_count,
+            "apps_dates_rows": [(str(r[0]), str(r[1])) for r in apps_dates_rows],
+            "ads_plat_dates_rows": [(str(r[0]), str(r[1]), str(r[2])) for r in ads_plat_dates_rows],
+            "ga4_presence_rows": [
+                (str(r[0]), str(r[1]), bool(r[2]), bool(r[3])) for r in ga4_presence_rows
+            ],
+            "out_of_period_ga4": out_of_period_ga4,
+        }
 
 
 def load_term_channel_funnel_summaries(
@@ -935,22 +1385,17 @@ def load_import_logs(
 
 
 def get_reference_date(db_path: Path | str = DEFAULT_DB_PATH) -> str | None:
-    """取り込み済みデータ内の最新日（基準日）を取得する。"""
+    """取り込み済みデータ内の安全な基準日（マスタ紐づき募集期間内実績の最新日）を取得する。"""
     init_db(db_path)
-    dates: list[str] = []
-    with get_connection(db_path) as conn:
-        for table in ("applications_daily", "ga4_daily", "ads_daily"):
-            row = conn.execute(f"SELECT MAX(date) FROM {table}").fetchone()
-            if row and row[0]:
-                dates.append(str(row[0]))
-    return max(dates) if dates else None
+    with get_read_transaction(db_path) as conn:
+        return get_reference_date_in_conn(conn)
 
 
 def get_database_summary(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, object]:
-    """各テーブルの件数・日付範囲・基準日・最終取込日時を返す。"""
+    """各テーブルの件数・日付範囲・安全な基準日・データ源別最新日・最終取込日時を同一スナップショットで返す。"""
     init_db(db_path)
     tables_info: dict[str, dict[str, object]] = {}
-    with get_connection(db_path) as conn:
+    with get_read_transaction(db_path) as conn:
         cm_count = conn.execute("SELECT COUNT(*) FROM course_master").fetchone()[0]
         cm_range = conn.execute(
             "SELECT MIN(recruitment_start), MAX(recruitment_end) FROM course_master"
@@ -967,6 +1412,7 @@ def get_database_summary(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, obj
             min_d = conn.execute(f"SELECT MIN(date) FROM {table}").fetchone()[0]
             max_d = conn.execute(f"SELECT MAX(date) FROM {table}").fetchone()[0]
             tables_info[table] = {"rows": cnt, "min_date": min_d, "max_date": max_d}
+        source_max_dates = get_source_max_dates_in_conn(conn)
         last_log = conn.execute(
             """
             SELECT imported_at
@@ -979,14 +1425,11 @@ def get_database_summary(db_path: Path | str = DEFAULT_DB_PATH) -> dict[str, obj
         ).fetchone()
         last_imported_at = last_log[0] if last_log else None
 
-    max_dates = [
-        str(tables_info[t]["max_date"])
-        for t in ("applications_daily", "ga4_daily", "ads_daily")
-        if tables_info[t]["max_date"]
-    ]
-    ref_date = max(max_dates) if max_dates else None
+    valid_max_dates = [d for d in source_max_dates.values() if d]
+    ref_date = max(valid_max_dates) if valid_max_dates else None
     return {
         "tables": tables_info,
+        "source_max_dates": source_max_dates,
         "reference_date": ref_date,
         "last_imported_at": last_imported_at,
         "has_core_data": (

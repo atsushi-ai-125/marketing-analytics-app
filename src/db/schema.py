@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import os
 import sqlite3
 from pathlib import Path
 from typing import Iterator
 
-DEFAULT_DB_PATH = Path("data/marketing_analytics.db")
+DB_PATH_ENV_VAR = "MARKETING_APP_DB_PATH"
+DEFAULT_DB_PATH = Path(os.getenv(DB_PATH_ENV_VAR, "data/marketing_analytics.db"))
+
+
+def get_default_db_path() -> Path:
+    """環境変数 MARKETING_APP_DB_PATH または既定のローカル DB パスを返す。"""
+    return Path(os.getenv(DB_PATH_ENV_VAR, str(DEFAULT_DB_PATH)))
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS course_master (
@@ -91,6 +98,7 @@ def get_connection(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Co
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
         yield conn
         conn.commit()
     except Exception:
@@ -100,6 +108,30 @@ def get_connection(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Co
             pass
         raise
     finally:
+        conn.close()
+
+
+@contextmanager
+def get_read_transaction(db_path: Path | str = DEFAULT_DB_PATH) -> Iterator[sqlite3.Connection]:
+    """明示的な読み取りトランザクション（BEGIN DEFERRED）を開始し、一連の SELECT を同一スナップショットで実行する。"""
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(path), isolation_level=None)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        conn.execute("BEGIN DEFERRED;")
+        yield conn
+    finally:
+        try:
+            if conn.in_transaction:
+                conn.execute("COMMIT;")
+        except Exception:
+            try:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+            except Exception:
+                pass
         conn.close()
 
 

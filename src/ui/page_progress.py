@@ -39,6 +39,7 @@ from src.ui.components import (
     load_progress_analysis_cached,
     load_sidebar_context_cached,
     render_empty_db_guide,
+    render_missing_reference_date_guide,
     render_page_guide,
     render_section_footer,
     render_section_header,
@@ -186,6 +187,9 @@ def render_page_progress(
     summary: dict[str, object] = ctx["summary"]  # type: ignore[assignment]
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
+        return
+    if not summary.get("reference_date"):
+        render_missing_reference_date_guide(on_go_import, summary)
         return
 
     render_page_guide(

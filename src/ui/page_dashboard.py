@@ -48,6 +48,7 @@ from src.analytics.constants import (
     PLATFORM_COLOR_MAP,
 )
 from src.ui.components import (
+    compute_safe_out_of_period_bounds,
     fmt_float,
     fmt_int,
     fmt_jpy,
@@ -58,44 +59,35 @@ from src.ui.components import (
     get_shared_date_range,
     get_shared_granularity,
     get_shared_include_out,
+    granularity_suffix,
+    has_isolated_valid_point,
     load_dashboard_analysis_cached,
     load_sidebar_context_cached,
     load_term_filter_meta_cached,
+    parse_date_range_selection,
     render_conclusion_banner,
     render_empty_db_guide,
+    render_missing_reference_date_guide,
     render_page_guide,
     render_section_footer,
     render_section_header,
+    render_source_date_sync_notice,
     sanitize_date_range_state,
     save_shared_channels,
     save_shared_date_range,
     save_shared_granularity,
     save_shared_include_out,
+    str_to_date,
 )
 
 PAGE_ID_DASHBOARD = "dashboard"
 
-
-def _str_to_date(val: str) -> date:
-    return datetime.strptime(val, "%Y-%m-%d").date()
-
-
-def _parse_date_range_selection(date_val: object) -> tuple[str | None, str | None]:
-    """st.date_input の戻り値（2日タプル・1日タプル・単日・空タプル・None）を安全に解釈する。"""
-    start_str: str | None = None
-    end_str: str | None = None
-    if isinstance(date_val, (tuple, list)):
-        if len(date_val) == 2 and isinstance(date_val[0], date) and isinstance(date_val[1], date):
-            start_str = date_val[0].strftime("%Y-%m-%d")
-            end_str = date_val[1].strftime("%Y-%m-%d")
-        elif len(date_val) == 1 and isinstance(date_val[0], date):
-            start_str = end_str = date_val[0].strftime("%Y-%m-%d")
-    elif isinstance(date_val, date):
-        start_str = end_str = date_val.strftime("%Y-%m-%d")
-
-    if start_str is not None and end_str is not None and start_str > end_str:
-        start_str, end_str = end_str, start_str
-    return start_str, end_str
+# 後方互換・共通部品エイリアス（重複定義を components.py へ一元化）
+_str_to_date = str_to_date
+_parse_date_range_selection = parse_date_range_selection
+_compute_safe_out_of_period_bounds = compute_safe_out_of_period_bounds
+_granularity_suffix = granularity_suffix
+_has_isolated_valid_point = has_isolated_valid_point
 
 
 def _format_cpa_cell(value: object, status: str) -> str:
@@ -124,53 +116,6 @@ def _add_missing_date_markers(fig: go.Figure, missing_dates: list[str]) -> None:
         )
 
 
-def _compute_safe_out_of_period_bounds(
-    term_row: pd.Series,
-    master_df: pd.DataFrame,
-    lp_min_date: str | None,
-    lp_max_date: str | None,
-    eff_rec_end: str,
-) -> tuple[str, str]:
-    """同一 LP の別募集回と重ならない範囲で「募集期間外」の選択可能下限・上限日を算出する。"""
-    rec_start = str(term_row["recruitment_start"])
-    rec_end = str(term_row["recruitment_end"])
-    term_id = str(term_row["term_id"])
-    lp = str(term_row["landing_page"])
-
-    min_avail = min(rec_start, lp_min_date) if lp_min_date else rec_start
-    max_avail = max(eff_rec_end, lp_max_date) if lp_max_date else eff_rec_end
-
-    others = master_df[(master_df["landing_page"] == lp) & (master_df["term_id"] != term_id)]
-    if not others.empty:
-        prev_ends = [
-            str(r.recruitment_end)
-            for r in others.itertuples(index=False)
-            if str(r.recruitment_end) < rec_start
-        ]
-        if prev_ends:
-            prev_limit = (_str_to_date(max(prev_ends)) + timedelta(days=1)).strftime("%Y-%m-%d")
-            min_avail = max(min_avail, min(prev_limit, rec_start))
-
-        next_starts = [
-            str(r.recruitment_start)
-            for r in others.itertuples(index=False)
-            if str(r.recruitment_start) > rec_end
-        ]
-        if next_starts:
-            next_limit = (_str_to_date(min(next_starts)) - timedelta(days=1)).strftime("%Y-%m-%d")
-            max_avail = min(max_avail, max(next_limit, eff_rec_end))
-
-    return min_avail, max(min_avail, max_avail)
-
-
-def _granularity_suffix(granularity: str, is_sessions: bool = False) -> str:
-    if granularity == GRANULARITY_ROLLING_7D:
-        return "（7日ローリング1日平均）" if is_sessions else "（7日ローリング合算）"
-    if granularity == GRANULARITY_WEEKLY:
-        return "（週次合計）" if is_sessions else "（週次合算）"
-    return "（日次）"
-
-
 def _split_contiguous_valid_segments(df: pd.DataFrame, value_col: str) -> list[pd.DataFrame]:
     """NaN（欠損日）を境目に連続した有効区間へ分割する（積み上げ面グラフの欠損跨ぎ防止用）。"""
     if df.empty:
@@ -190,20 +135,6 @@ def _split_contiguous_valid_segments(df: pd.DataFrame, value_col: str) -> list[p
     return segments
 
 
-def _has_isolated_valid_point(y_series: pd.Series) -> bool:
-    """有効値が 1 点のみ、または前後に欠損が挟まれた孤立点がある場合に True を返す。"""
-    valid = pd.to_numeric(y_series, errors="coerce").notna().tolist()
-    n = len(valid)
-    for idx, is_ok in enumerate(valid):
-        if not is_ok:
-            continue
-        prev_ok = idx > 0 and valid[idx - 1]
-        next_ok = idx + 1 < n and valid[idx + 1]
-        if not prev_ok and not next_ok:
-            return True
-    return False
-
-
 def render_page_dashboard(
     on_go_import: Callable[[], None],
     on_open_funnel: Callable[[str], None] | None = None,
@@ -216,6 +147,9 @@ def render_page_dashboard(
     summary: dict[str, object] = ctx["summary"]  # type: ignore[assignment]
     if not summary.get("has_core_data"):
         render_empty_db_guide(on_go_import)
+        return
+    if not summary.get("reference_date"):
+        render_missing_reference_date_guide(on_go_import, summary)
         return
 
     render_page_guide(
@@ -347,6 +281,13 @@ def render_page_dashboard(
             help="募集期間外は申込フォーム閉鎖中のため本申込 0 件です。同一 LP を使う別募集回の期間は混入防止のため自動で除外されます。",
         )
         save_shared_include_out(selected_term_id, bool(new_include_out))
+        render_source_date_sync_notice(
+            apps_max_date=filter_meta.get("apps_max_date"),  # type: ignore[arg-type]
+            ga4_max_date=filter_meta.get("ga4_max_date"),  # type: ignore[arg-type]
+            ads_max_date=filter_meta.get("ads_max_date"),  # type: ignore[arg-type]
+            common_max_date=common_max,
+            selected_end_date=end_str,
+        )
 
     if start_str is None or end_str is None:
         st.info("集計期間が未選択です。上の **「② 集計期間を選択」** から開始日・終了日を選択してください。")
@@ -440,6 +381,23 @@ def render_page_dashboard(
             st.warning(
                 f"選択期間（{period_label}）に**募集期間外（{rec_start}〜{rec_end} の外）**が含まれています。"
                 f"募集期間外は申込フォーム閉鎖中のため、CVR が低く表示されます。{extra_msg}"
+            )
+        elif res.overall.excluded_other_term_ga4_days > 0:
+            st.info(
+                f"ℹ️ 同一 LP を共有する他募集回と期間が重複する **{res.overall.excluded_other_term_ga4_days} 日分** の "
+                "GA4 流入データは、二重計上防止のため当募集回の集計から自動除外しています（データ未着ではありません）。"
+            )
+        if res.overall.full_data_gap_dates:
+            gap_preview = ", ".join(res.overall.full_data_gap_dates[:5])
+            gap_more = (
+                f" ほか {len(res.overall.full_data_gap_dates) - 5} 日"
+                if len(res.overall.full_data_gap_dates) > 5
+                else ""
+            )
+            st.warning(
+                f"⚠️ 選択期間内に**申込・GA4・広告の全データが欠落している日**が "
+                f"**{len(res.overall.full_data_gap_dates)} 日** あります（`{gap_preview}`{gap_more}）。"
+                "0 補完は行わず、グラフ上は欠損・空白として表示しています。"
             )
 
         render_section_header(

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from typing import Iterable
 
 import numpy as np
 import pandas as pd
@@ -108,6 +109,7 @@ class TermOverallSummary:
     has_ga4_data: bool = True
     has_apps_data: bool = True
     ga4_active_days: int = 0
+    full_data_gap_dates: tuple[str, ...] = ()
 
 
 @dataclass
@@ -137,6 +139,8 @@ def detect_term_missing_ad_days(
     start_date: str,
     end_date: str,
     reference_date: str,
+    master_df: pd.DataFrame | None = None,
+    extra_full_gap_dates: Iterable[str] | None = None,
 ) -> MissingAdContext:
     """選択期間と募集期間の重なり範囲内で、広告データ欠損日（全欠損・未登録・媒体中抜け）を検知する。"""
     term_id = str(term_row["term_id"])
@@ -173,6 +177,14 @@ def detect_term_missing_ad_days(
         if not ga4_full_df.empty
         else pd.DataFrame()
     )
+    if not win_ga4.empty and master_df is not None and not master_df.empty:
+        other_ranges = _get_other_term_ranges_for_lp(term_row, master_df)
+        if other_ranges:
+            other_mask = pd.Series(False, index=win_ga4.index)
+            for o_start, o_end in other_ranges:
+                other_mask |= (win_ga4["date"] >= o_start) & (win_ga4["date"] <= o_end)
+            if other_mask.any():
+                win_ga4 = win_ga4[~other_mask]
 
     term_ads_all = (
         _filter_by_course_term(ads_full_df, course_id, term_id).copy()
@@ -215,6 +227,12 @@ def detect_term_missing_ad_days(
     active_dates = set(win_apps["date"]) if not win_apps.empty else set()
     if not win_ga4.empty:
         active_dates.update(set(win_ga4["date"]))
+    # 募集回全体に実績・広告が存在し、選択範囲内に全ソース欠落日（未着日）が含まれる場合は
+    # 広告費も 0 円ではなく欠損として扱うため、全広告媒体欠損日に含める
+    if extra_full_gap_dates:
+        active_dates.update(
+            d for d in extra_full_gap_dates if eff_start <= d <= eff_end
+        )
 
     ad_dates = set(win_ads["date"]) if not win_ads.empty else set()
     full_missing = sorted(active_dates - ad_dates)
@@ -510,6 +528,7 @@ def analyze_term_dashboard(
     selected_channels: list[str] | None,
     reference_date: str,
     master_df: pd.DataFrame | None = None,
+    term_has_in_period_data: bool | None = None,
 ) -> DashboardAnalysisResult:
     """画面 2（M-2）の全セクション集計を一括実行する。"""
     term_id = str(term_row["term_id"])
@@ -545,7 +564,9 @@ def analyze_term_dashboard(
     )
 
     # 同一 LP を使う別募集回の期間に属する GA4 行は、期間外表示時でも絶対に混ぜない
+    # （ただし「到着していたが LP 重複で除外した日」は「全データ未着（欠落）」とは明確に区別する）
     excluded_other_term_ga4_days = 0
+    excluded_overlap_ga4_dates: set[str] = set()
     if not ga4_win_all.empty and master_df is not None and not master_df.empty:
         other_ranges = _get_other_term_ranges_for_lp(term_row, master_df)
         if other_ranges:
@@ -553,7 +574,8 @@ def analyze_term_dashboard(
             for o_start, o_end in other_ranges:
                 other_mask |= (ga4_win_all["date"] >= o_start) & (ga4_win_all["date"] <= o_end)
             if other_mask.any():
-                excluded_other_term_ga4_days = int(ga4_win_all.loc[other_mask, "date"].nunique())
+                excluded_overlap_ga4_dates = set(ga4_win_all.loc[other_mask, "date"].astype(str))
+                excluded_other_term_ga4_days = len(excluded_overlap_ga4_dates)
                 ga4_win_all = ga4_win_all[~other_mask].copy()
 
     apps_win = (
@@ -588,6 +610,50 @@ def analyze_term_dashboard(
             (ads_win["date"] >= start_date) & (ads_win["date"] <= end_date)
         ]
 
+    # 募集回単位で期間内実績の有無を判定し、選択範囲を全ソース欠落日のみに絞っても欠損検知が消えないようにする
+    overlaps_rec = max(start_date, rec_start) <= min(end_date, min(rec_end, reference_date))
+    rec_bound_end = min(rec_end, reference_date)
+    if term_has_in_period_data is None:
+        has_any_in_rec = False
+        if rec_start <= rec_bound_end:
+            if not apps_full_df.empty:
+                t_apps = _filter_by_course_term(apps_full_df, course_id, term_id)
+                if not t_apps.empty and ((t_apps["date"] >= rec_start) & (t_apps["date"] <= rec_bound_end)).any():
+                    has_any_in_rec = True
+            if not has_any_in_rec and not ga4_full_df.empty:
+                t_ga4 = ga4_full_df[
+                    (ga4_full_df["landing_page"] == landing_page)
+                    & (ga4_full_df["date"] >= rec_start)
+                    & (ga4_full_df["date"] <= rec_bound_end)
+                ]
+                if not t_ga4.empty:
+                    has_any_in_rec = True
+            if not has_any_in_rec and not ads_full_df.empty:
+                t_ads = _filter_by_course_term(ads_full_df, course_id, term_id)
+                if not t_ads.empty and ((t_ads["date"] >= rec_start) & (t_ads["date"] <= rec_bound_end)).any():
+                    has_any_in_rec = True
+    else:
+        has_any_in_rec = bool(term_has_in_period_data)
+
+    ga4_dates = set(ga4_win_all["date"]) if not ga4_win_all.empty else set()
+    app_dates = set(apps_win["date"]) if not apps_win.empty else set()
+    ad_dates_in_win = set(ads_win["date"]) if not ads_win.empty else set()
+    # 全ソース欠落（未着）の判定には重複除外前の GA4 到着日も含め、LP 重複による除外とデータ未着を区別する
+    arrived_any_source_dates = app_dates | ga4_dates | ad_dates_in_win | excluded_overlap_ga4_dates
+
+    full_data_gap_dates: list[str] = []
+    if overlaps_rec and has_any_in_rec:
+        rec_eff_start = max(start_date, rec_start)
+        rec_eff_end = min(end_date, rec_bound_end)
+        if rec_eff_start <= rec_eff_end:
+            s_dt_gap = datetime.strptime(rec_eff_start, "%Y-%m-%d").date()
+            e_dt_gap = datetime.strptime(rec_eff_end, "%Y-%m-%d").date()
+            span_days = (e_dt_gap - s_dt_gap).days + 1
+            for offset in range(span_days):
+                d_str = (s_dt_gap + timedelta(days=offset)).strftime("%Y-%m-%d")
+                if d_str not in arrived_any_source_dates:
+                    full_data_gap_dates.append(d_str)
+
     # 広告欠損日コンテキスト（全体サマリーの広告費欠損判定にも使用するため先に算出）
     missing_ads = detect_term_missing_ad_days(
         term_row=term_row,
@@ -597,18 +663,17 @@ def analyze_term_dashboard(
         start_date=start_date,
         end_date=end_date,
         reference_date=reference_date,
+        master_df=master_df,
+        extra_full_gap_dates=full_data_gap_dates,
     )
 
     # セクション A：講座全体サマリー（両ソースの対象日を照合してから比率を算出）
-    overlaps_rec = max(start_date, rec_start) <= min(end_date, min(rec_end, reference_date))
     has_ga4_data = not ga4_win_all.empty
     has_apps_data = not apps_win.empty
     total_sessions = int(ga4_win_all["sessions"].sum()) if has_ga4_data else 0
     total_form_start = int(ga4_win_all["form_start"].sum()) if has_ga4_data else 0
     total_ga4_submit = int(ga4_win_all["application_submit"].sum()) if has_ga4_data else 0
 
-    ga4_dates = set(ga4_win_all["date"]) if has_ga4_data else set()
-    app_dates = set(apps_win["date"]) if has_apps_data else set()
     common_dates = ga4_dates & app_dates
     # 募集期間内の GA4 と申込の対象日ズレをカウント（期間外のみの日は申込 0 件前提のため区別）
     ga4_in_rec_dates = {d for d in ga4_dates if rec_start <= d <= min(rec_end, reference_date)}
@@ -656,7 +721,7 @@ def analyze_term_dashboard(
         common_ga4_submit_completion_rate = safe_div(common_submit_sum, common_form_start_sum)
 
     ad_cost_missing_days = len(missing_ads.all_affected_dates)
-    if ads_win.empty and ad_cost_missing_days > 0:
+    if ads_win.empty and (ad_cost_missing_days > 0 or bool(full_data_gap_dates)):
         total_ad_cost: int | None = None
     else:
         total_ad_cost = int(ads_win["cost_jpy"].sum()) if not ads_win.empty else 0
@@ -684,6 +749,7 @@ def analyze_term_dashboard(
         has_ga4_data=has_ga4_data,
         has_apps_data=has_apps_data,
         ga4_active_days=len(ga4_dates),
+        full_data_gap_dates=tuple(full_data_gap_dates),
     )
 
     # 選択チャネルフィルタ・日次フレーム生成（共通ヘルパーで選択期間を集計）
@@ -694,9 +760,8 @@ def analyze_term_dashboard(
         missing_ads=missing_ads,
     )
 
-    # 選択期間内で GA4・広告ともに欠損しているが申込実績が存在する稼働日（折れ線・積み上げの切断用）
-    ad_dates_in_win = set(ads_win["date"]) if not ads_win.empty else set()
-    calendar_gap_dates = sorted(app_dates - ga4_dates - ad_dates_in_win)
+    # 選択期間内で GA4・広告ともに欠損している稼働日、および 3 種すべてが抜けた全ソース欠落日（折れ線・積み上げの切断用）
+    calendar_gap_dates = sorted((app_dates - ga4_dates - ad_dates_in_win) | set(full_data_gap_dates))
 
     # チャネル別期間集計（必ず期間合計同士で算出、広告欠損日・GA4欠損日は CPA 分子・分母の両方から除外）
     summary_rows: list[dict[str, object]] = []
@@ -842,6 +907,7 @@ def analyze_term_dashboard(
             start_date=lookback_start,
             end_date=end_date,
             reference_date=reference_date,
+            master_df=master_df,
         )
         rolling_ch_daily, ads_lb_sel = _build_channel_daily_frame(
             ga4_win_all=ga4_lb_all,

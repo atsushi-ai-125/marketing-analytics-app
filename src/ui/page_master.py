@@ -34,6 +34,7 @@ from src.ingestion.master_service import (
 )
 from src.ui.components import (
     clear_data_cache,
+    clear_shared_term_state,
     fmt_int,
     fmt_jpy,
     get_active_db_path,
@@ -350,6 +351,10 @@ def _render_edit_panel(
             )
             if res.success:
                 clear_data_cache()
+                # 期間・LP・講座の変更時のみ対象募集回のフィルタ状態をクリアし、目標値や名称のみの変更時は保持する
+                filter_affecting_fields = {"course_id", "landing_page", "recruitment_start", "recruitment_end"}
+                if any(str(orig_row[f]) != str(updated_record[f]) for f in filter_affecting_fields):
+                    clear_shared_term_state(selected_tid)
                 st.session_state.pop(snapshot_key, None)
                 st.session_state["master_form_rev"] = form_rev + 1
                 st.session_state["master_last_feedback"] = {
@@ -399,6 +404,7 @@ def _render_edit_panel(
                 del_res = delete_course_term(selected_tid, db_path=db_path)
                 if del_res.success:
                     clear_data_cache()
+                    clear_shared_term_state(selected_tid)
                     st.session_state["master_form_rev"] = form_rev + 1
                     st.session_state["pending_master_edit_term"] = "__RESET__"
                     st.session_state["master_last_feedback"] = {
@@ -700,6 +706,11 @@ def render_page_master(
     on_go_progress: Callable[[], None] | None = None,
 ) -> None:
     """画面 R-2：講座・目標管理画面を描画する。"""
+    just_entered = st.session_state.get("last_rendered_page") != "master"
+    st.session_state["last_rendered_page"] = "master"
+    if just_entered:
+        st.session_state.pop("master_last_feedback", None)
+
     st.title("⚙️ 講座・目標管理")
     st.caption(
         "コードや CSV ファイルを直接編集せずに、新しい講座・募集回の登録や目標申込数・広告予算・期間の変更ができます。"
@@ -716,7 +727,7 @@ def render_page_master(
     overview_df, status_map = build_master_overview(master_df, actuals, reference_date)
     form_rev = int(st.session_state.get("master_form_rev", 0))
 
-    # 直近の保存・登録・削除・競合結果フィードバック＋目標進捗一覧への確認導線
+    # 直近の保存・登録・削除・競合結果フィードバック（他画面へ遷移して戻ると自動クリア）
     feedback = st.session_state.get("master_last_feedback")
     if isinstance(feedback, dict):
         fb_level = str(feedback.get("level", "success"))

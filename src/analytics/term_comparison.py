@@ -367,18 +367,16 @@ def build_term_elapsed_series(
 
     sub_ads_all = pd.DataFrame()
     if not ads_df.empty:
-        ad_mask = ads_df["term_id"] == tid
+        ad_mask = (
+            (ads_df["term_id"] == tid)
+            & (ads_df["date"] >= rec_start)
+            & (ads_df["date"] <= eff_end_str)
+        )
         if "course_id" in ads_df.columns:
             ad_mask = ad_mask & (ads_df["course_id"] == cid)
         sub_ads_all = ads_df[ad_mask]
 
-    sub_ads = (
-        sub_ads_all[
-            (sub_ads_all["date"] >= rec_start) & (sub_ads_all["date"] <= eff_end_str)
-        ]
-        if not sub_ads_all.empty
-        else pd.DataFrame()
-    )
+    sub_ads = sub_ads_all
 
     if sub_ads.empty:
         if ga4_paid_dates:

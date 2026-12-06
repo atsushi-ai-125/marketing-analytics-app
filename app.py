@@ -119,6 +119,17 @@ def main() -> None:
         st.divider()
         st.markdown("**データ状態**")
         st.markdown(f"- 基準日（最新日）: `{summary.get('reference_date') or '未登録'}`")
+        source_max: dict[str, str | None] = summary.get("source_max_dates", {})  # type: ignore[assignment]
+        distinct_src_dates = {d for d in source_max.values() if d}
+        has_missing_src = any(
+            source_max.get(k) is None for k in ("applications_daily", "ga4_daily", "ads_daily")
+        )
+        if distinct_src_dates and (len(distinct_src_dates) > 1 or has_missing_src):
+            st.caption(
+                f"最終日内訳｜申込 `{source_max.get('applications_daily') or '未登録'}` / "
+                f"GA4 `{source_max.get('ga4_daily') or '未登録'}` / "
+                f"広告 `{source_max.get('ads_daily') or '未登録'}`"
+            )
         st.markdown(f"- 登録募集回数: `{tables_info['course_master']['rows']} 件`")
         st.markdown(f"- 最終更新: `{summary.get('last_imported_at') or '未実行'}`")
 
@@ -155,7 +166,6 @@ def main() -> None:
             on_open_funnel=lambda tid: _go_to_page(PAGE_FUNNEL, term_id=tid),
         )
     elif active_page == PAGE_MASTER:
-        st.session_state["last_rendered_page"] = "master"
         render_page_master(
             on_go_progress=lambda: _go_to_page(PAGE_PROGRESS),
         )
