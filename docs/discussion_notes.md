@@ -282,4 +282,13 @@
   - 全論点で **案 A** を採用し、ブランチ `fix/pre-o-foundation-hardening` にて WS-1（単一 `BEGIN IMMEDIATE` 取引化・R-2 同一 LP/ID 保護・安全基準日）、WS-2（全ソース欠落日検知・データ源別最終日のサイドバー＆画面案内）、WS-3（`run_post_import_checks` の SQL 集約刷新・R-1 完了回ベンチマーク `term_id` 非依存キャッシュ分離・M-3 進捗 SQL 最適化）、WS-4（`src/analytics/service.py` 分離・`funnel_hide_unassigned` 同期・重複関数削除・`FutureWarning` 解消・`LICENSE` & M-4 手順書整備）を一括実装した。
   - 環境変数 `MARKETING_APP_DB_PATH` も [schema.py](../src/db/schema.py) へ先行導入し、O-5（クラウドデプロイ）時の DB パス外部化にも対応した。
 
+---
+
+### 2026-12-06（コード肥大化防止ルールの補強と `channel_metrics` のパッケージ分割） `[メモ]`
+
+- 1,000 行超モジュールの段階分割を開始するにあたり、[AGENTS.md](../AGENTS.md) ルール 12 と [review_workflow.md](review_workflow.md) に「400 行超の既存ファイルへの追記防止」および「1 関数 50〜80 行目安」を補強した。
+- 第 1 弾として最大の `src/analytics/channel_metrics.py`（総行数 1,900 行）をパッケージ `src/analytics/channel_metrics/` 配下の 9 ファイル（最大 408 行、`__init__.py` で後方互換エクスポート維持）へ分割した。後続の肥大化ファイルも同様の「パッケージ化＋窓口再エクスポート」方針で 1 バッチずつ安全に分割する。
+- 第 2 弾として `src/db/repository.py`（総行数 1,442 行）をパッケージ `src/db/repository/` 配下の 7 ファイル（最大 340 行、`__init__.py` で後方互換エクスポート維持）へ分割した。
+
+
 
