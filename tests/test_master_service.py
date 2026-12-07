@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+import pytest
 from streamlit.testing.v1 import AppTest
 
 from src.analytics.constants import DATASET_COURSE_MASTER, DATASET_MASTER_EDIT
@@ -424,6 +425,7 @@ def test_csv_export_roundtrip_and_overwrite_diff_detection(tmp_path: Path):
     assert ov_diffs[0].changed_fields[0].after_display == "10,000 件"
 
 
+@pytest.mark.ui
 def test_ui_master_page_sidebar_groups_edit_and_create(tmp_path: Path):
     """AppTest でサイドバー 2 グループ遷移・目標値編集・新規講座登録が例外なく動作すること。"""
     db = tmp_path / "ui_r2.db"

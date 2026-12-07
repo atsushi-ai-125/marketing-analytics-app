@@ -300,6 +300,7 @@ def test_ws2_full_all_source_missing_day_detected_and_r3_out_of_period_ads_fixed
     assert 3 not in r3.current.ad_missing_day_numbers
 
 
+@pytest.mark.ui
 def test_ws2_and_ws4_source_date_sync_notice_and_headless_service(tmp_path: Path):
     """申込だけ翌日更新された場合にデータ源別最終日の差がメタ情報・UI で明示され、ヘッドレス層が Streamlit 非依存であること。"""
     # service.py が streamlit を import していないこと（O-1〜O-3 ヘッドレス利用保証）
@@ -389,6 +390,7 @@ def test_ws4_no_pandas_future_warning_and_apache_license_present():
     assert "Apache License" in license_txt and "Version 2.0" in license_txt
 
 
+@pytest.mark.ui
 def test_codex_high_unlinked_ga4_and_out_of_period_future_do_not_crash_or_advance_ref_date(
     tmp_path: Path,
 ):
@@ -730,6 +732,7 @@ def test_codex_medium_cross_check_read_txn_and_funnel_pre_start_ref_date(
     assert aux["term_overall_actual_cvr"] is None
 
 
+@pytest.mark.ui
 def test_codex_low_exact_term_state_clear_and_missing_ga4_notice(tmp_path: Path, monkeypatch):
     """T の状態クリアが T_NEXT を消さないこと、および GA4 未登録（申込・広告同日）でも案内が表示されること。"""
     import streamlit as st

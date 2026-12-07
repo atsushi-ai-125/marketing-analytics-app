@@ -697,6 +697,7 @@ def test_real_dummy_zip_matches_expected_r3_facts(tmp_path: Path):
     assert res_e.conclusion_level == "ok"
 
 
+@pytest.mark.ui
 def test_ui_comparison_page_previous_cross_and_navigation(tmp_path: Path):
     """Streamlit AppTest で画面 4（前回募集比較）の全モード・軸切替・ページ間遷移が例外なく動くこと。"""
     db = tmp_path / "r3_ui.db"
