@@ -289,6 +289,7 @@
 - 1,000 行超モジュールの段階分割を開始するにあたり、[AGENTS.md](../AGENTS.md) ルール 12 と [review_workflow.md](review_workflow.md) に「400 行超の既存ファイルへの追記防止」および「1 関数 50〜80 行目安」を補強した。
 - 第 1 弾として最大の `src/analytics/channel_metrics.py`（総行数 1,900 行）をパッケージ `src/analytics/channel_metrics/` 配下の 9 ファイル（最大 408 行、`__init__.py` で後方互換エクスポート維持）へ分割した。後続の肥大化ファイルも同様の「パッケージ化＋窓口再エクスポート」方針で 1 バッチずつ安全に分割する。
 - 第 2 弾として `src/db/repository.py`（総行数 1,442 行）をパッケージ `src/db/repository/` 配下の 7 ファイル（最大 340 行、`__init__.py` で後方互換エクスポート維持）へ分割した。
+- 第 3〜5 弾として残るロジック層 1,000 行超の 3 モジュールを同様にパッケージ分割した：`src/analytics/term_comparison.py`（1,473 行 → 8 ファイル・最大 346 行）、`src/ingestion/master_service.py`（1,060 行 → 6 ファイル・最大 363 行）、`src/analytics/funnel.py`（1,016 行 → 7 ファイル・最大 304 行）。
 
 
 
