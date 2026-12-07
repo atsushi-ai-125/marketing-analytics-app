@@ -86,6 +86,34 @@ CREATE TABLE IF NOT EXISTS import_logs (
     warning_count INTEGER NOT NULL,
     warnings_json TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS alert_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    detected_at TEXT NOT NULL,
+    reference_date TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    rule_id TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    term_id TEXT NOT NULL,
+    course_name TEXT NOT NULL,
+    scope_label TEXT NOT NULL,
+    metric_name TEXT NOT NULL,
+    metric_badge TEXT NOT NULL,
+    current_value REAL,
+    baseline_value REAL,
+    summary_text TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    delivery_mode TEXT NOT NULL,
+    delivery_status TEXT NOT NULL,
+    delivery_error TEXT,
+    acknowledged INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_alert_history_ref_sev
+    ON alert_history (reference_date, severity);
+
+CREATE INDEX IF NOT EXISTS idx_alert_history_fp_date
+    ON alert_history (fingerprint, reference_date);
 """
 
 

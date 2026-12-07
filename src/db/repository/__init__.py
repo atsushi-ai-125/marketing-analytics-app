@@ -5,6 +5,17 @@
 
 from __future__ import annotations
 
+from src.db.repository.alerts import (
+    ALERT_HISTORY_COLUMNS,
+    count_unacknowledged_alerts,
+    insert_alert_history_records,
+    insert_alert_history_records_in_conn,
+    load_alert_history,
+    load_latest_notified_by_fingerprint,
+    load_latest_notified_by_fingerprint_in_conn,
+    update_alert_acknowledged,
+    update_alert_delivery_results,
+)
 from src.db.repository.common import (
     JST,
     UpsertStats,
@@ -60,8 +71,10 @@ from src.db.repository.term_queries import (
 )
 
 __all__ = [
+    "ALERT_HISTORY_COLUMNS",
     "JST",
     "UpsertStats",
+    "count_unacknowledged_alerts",
     "delete_course_master_in_conn",
     "delete_course_master_record",
     "get_database_summary",
@@ -70,11 +83,14 @@ __all__ = [
     "get_source_max_dates_in_conn",
     "get_term_actual_data_summary",
     "get_term_actual_data_summary_in_conn",
+    "insert_alert_history_records",
+    "insert_alert_history_records_in_conn",
     "insert_course_master_in_conn",
     "insert_course_master_record",
     "insert_import_log_in_conn",
     "load_ads_daily",
     "load_ads_daily_for_progress",
+    "load_alert_history",
     "load_applications_daily",
     "load_applications_daily_for_progress",
     "load_course_master",
@@ -83,6 +99,8 @@ __all__ = [
     "load_ga4_daily",
     "load_ga4_daily_presence_summary",
     "load_import_logs",
+    "load_latest_notified_by_fingerprint",
+    "load_latest_notified_by_fingerprint_in_conn",
     "load_lp_ga4_channels",
     "load_lp_ga4_date_bounds",
     "load_master_edit_logs",
@@ -92,6 +110,8 @@ __all__ = [
     "load_term_source_max_dates",
     "log_import",
     "term_has_any_in_period_data",
+    "update_alert_acknowledged",
+    "update_alert_delivery_results",
     "update_course_master_in_conn",
     "update_course_master_record",
     "upsert_ads_daily",
