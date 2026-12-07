@@ -31,7 +31,7 @@
 
 ### Step 2: コード差分点検（PowerShell 上の Codex）
 1. **確認対象の差分**
-   - **基本（コミット前）**: `git status` と `git diff`（未コミットの変更・新規ファイルを確認し、指摘を直してから綺麗にコミットする）
+   - **基本（コミット前）**: `git status`、`git diff`、`git diff --cached`（未コミットの作業差分・ステージ済み差分・新規ファイルを確認し、指摘を直してから綺麗にコミットする）
    - **コミット済みの場合**: `git diff main..HEAD`（作業ブランチ全体の変更を確認）
 2. **点検の 5 観点（`git diff` チェックリスト）**
    - **目的外変更の防止**: 今回のタスクと無関係なファイル・設定・コメントを誤って変更していないか
@@ -39,9 +39,20 @@
    - **指標定義とデータ検証ルール**: 実測値／GA4 計測値／媒体計測値／推定値の混同や、勝手な 0 補完をしていないか（`AGENTS.md` ルール 4・9）
    - **保守性**: 同じロジックのコピペ増殖や、1 ファイル肥大化（目安 400 行超への無分割追記）・1 関数の長大化（目安 80 行超）・極端に複雑な処理になっていないか
    - **機密情報の保護**: API キー・認証情報・実データが混入していないか（`AGENTS.md` ルール 3）
-3. **Codex へ渡す指示テンプレート（コピペ用）**
+3. **ワンコマンド実行（推奨：`scripts/codex_review.ps1`）**
+   - PowerShell から以下を実行すると、Codex CLI を **読み取り専用（`read-only`）** で非対話実行し、レビュー結果を `private/review_notes.md`（保存先固定）へ自動保存します（プロンプトおよび結果のコピペ不要）。Windows PowerShell 5.1 の既定ポリシー（`Restricted`）環境でも動くよう `-ExecutionPolicy Bypass` 付きを標準とします。
+   ```powershell
+   # コミット前の未コミット変更（ステージ済み含む）をレビュー
+   powershell -ExecutionPolicy Bypass -File .\scripts\codex_review.ps1
+
+   # コミット済みのブランチ全体（main..HEAD）をレビュー
+   powershell -ExecutionPolicy Bypass -File .\scripts\codex_review.ps1 -BranchDiff
+   ```
+   - 画面に **`=== レビュー結果（保存先: private/review_notes.md） ===`** が表示され、今回の結果が保存されたことを確認してから、Antigravity のチャットへ「`private/review_notes.md` を読んで、AWS 運用前提で【今直す / 後回し / 見送り】に仕分けてください。」と送ります（差分ゼロで `[スキップ]` された場合は前回メモが残るため Step 4 へ進まない）。
+   - 端末ポリシー等で `.ps1` 自体の実行が制限される環境では、下の「4. 手動コピペ用テンプレート」を使い対話型 `codex`（または `codex.cmd`）で直接実行してください。
+4. **手動コピペ用テンプレート（対話型 `codex` で直接実行する場合）**
    ```text
-   docs/review_workflow.md の「Step 2」に従って、現在の作業ツリーの差分（git status と git diff。コミット済みなら git diff main..HEAD）をレビューしてください。
+   docs/review_workflow.md の「Step 2」に従って、現在の作業ツリーの差分（git status、git diff、git diff --cached、および未追跡の新規ファイル。コミット済みなら git diff main..HEAD）をレビューしてください。
    コードや DB は一切編集せず、報告のみを行ってください。
    出力は「重要度（高・中・低）／該当ファイル・行／問題点（事実）／修正案」の簡潔な表形式でまとめ、問題がなければ「重大な指摘なし」と明記してください。
    ```
