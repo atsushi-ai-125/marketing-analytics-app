@@ -23,7 +23,7 @@
    - 推定値を使用する場合は、算出方法や前提条件を明示する。
 5. **実装後の自動テスト・日常レビュー・M-5 効果確認プロトコル**
    - 機能実装やロジック変更を行った後は、必ず自動テストを作成・実行し、動作の正確性と既存機能への影響がないことを確認する。
-   - 日常のタスク完了時は `docs/review_workflow.md` に従い、コード差分（`git diff`）点検は PowerShell 上の Codex、画面変更時の UI/UX 点検は Antigravity 内で行う。**実装担当エージェントは、コード変更とテストが完了したタイミングで、ユーザーへ PowerShell 上での Codex レビューを促すこと**（コピペ用プロンプトと確認対象の要約を添える）。
+   - 日常のタスク完了時は `docs/review_workflow.md` に従い、コード差分（`git diff`）点検は PowerShell 上の Codex、画面変更時の UI/UX 点検は Antigravity 内で行う。**実装担当エージェントは、コード変更とテストが完了したタイミングで、ユーザーへ PowerShell 上での Codex レビューを促すこと**（確認対象の要約に加え、ワンコマンド実行コマンド `.\scripts\codex_review.ps1`［または `-BranchDiff`］と、完了後にチャットへ送る定型文 `private/review_notes.md を読んで、AWS 運用前提で【今直す / 後回し / 見送り】のトリアージ案を出してください。` を毎回出力する）。
    - 効果確認（M-5）やフェーズ節目での複数エージェント（Gemini / Claude Opus / Codex 等）による総合クロスレビューを実施する際は、必ず `docs/m5_verification_protocol.md` に定められた標準手順・安全ルール・Before/After 記録フォーマットに従う。
 6. **重要な設計判断の記録**
    - アーキテクチャ、技術スタック選定、データモデル、指標定義などの重要な設計判断は、背景・採用理由・検討した代替案を含めて `docs/` に記録する。
@@ -55,11 +55,13 @@
 - Python の仮想環境はプロジェクト直下の `.venv/` を使用する。
 - Python コマンドを実行する際は、原則 `.venv` 内のインタープリタを使用する。
 - 自動テストは `.\.venv\Scripts\python.exe -m pytest` で実行する（Windows のアプリケーション制御による `.exe` ラッパーのブロック回避のため）。
+  - 開発中の高速確認（`AppTest` を使う画面統合テストと負荷テストを除く）: `.\.venv\Scripts\python.exe -m pytest -m "not ui and not slow"`
+  - PR 前の全件確認: `.\.venv\Scripts\python.exe -m pytest -v`
 - アプリ起動コマンドは `.\.venv\Scripts\python.exe -m streamlit run app.py` を基本とする。
 
 ## ファイル・ディレクトリ運用
 
 - `README.md`: プロジェクト概要・セットアップ手順・構成説明
 - `TASKS.md`: タスク管理・進捗トラッキング
-- `docs/`: 要件定義書、設計書、データ仕様書、議事録などのドキュメント置き場
+- `docs/`: 要件定義書、設計書、データ仕様書、議事録などのドキュメント置き場（現行仕様 SSOT と履歴の区分は `docs/README.md` を参照）
 - `private/`: Git 管理外のローカル専用ディレクトリ（実データ、機密資料、検証用ファイルなど）

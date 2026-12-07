@@ -477,6 +477,7 @@ def test_sql_funnel_summary_queries_exclude_out_of_period(tmp_path: Path):
     assert int(ov_sum.iloc[0]["sessions"]) == 500
 
 
+@pytest.mark.ui
 def test_ui_funnel_page_and_m2_state_sharing(tmp_path: Path):
     """M-2 ↔ R-1 の相互遷移と講座・チャネル・粒度の状態共有、全 3 層のエラーなし描画を検証する。"""
     db = tmp_path / "ui_funnel.db"

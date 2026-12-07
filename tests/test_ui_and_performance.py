@@ -32,6 +32,7 @@ from src.ingestion.loader import ingest_files
 APP_FILE = Path(__file__).resolve().parent.parent / "app.py"
 
 
+@pytest.mark.ui
 def test_ui_empty_db_renders_onboarding_and_navigates_to_import(tmp_path: Path):
     """空の DB 状態で起動してもエラーにならず、画面 3（データ取り込み）へ誘導できること。"""
     db = tmp_path / "empty.db"
@@ -48,6 +49,7 @@ def test_ui_empty_db_renders_onboarding_and_navigates_to_import(tmp_path: Path):
     assert any("データ取り込み" in t.value for t in at.title)
 
 
+@pytest.mark.ui
 def test_ui_all_three_pages_with_synthetic_data_always_runs(tmp_path: Path):
     """Git 管理外 ZIP が無いクリーン環境でも、3 画面の遷移・欠損日描画・線形フォールバック・空期間を常時検証する（#12, #15, #21）。"""
     # 1. 完了回が 0 件の DB で画面 1 が「線形ペース基準（暫定）」を表示すること（#12）
@@ -263,6 +265,7 @@ def test_dashboard_empty_date_range_does_not_crash(tmp_path: Path, monkeypatch):
     assert any("集計期間が未選択" in m for m in info_messages)
 
 
+@pytest.mark.ui
 def test_ui_all_three_pages_with_real_dummy_data(tmp_path: Path):
     """配布ダミーデータ取込後、画面 1→画面 2（ドリルダウン・欠損日警告・CVR切替）→画面 3 がエラー 0 で動作すること。"""
     zip_candidates = list(Path("private/data").glob("*.zip"))
@@ -316,6 +319,7 @@ def test_ui_all_three_pages_with_real_dummy_data(tmp_path: Path):
     assert any(b.disabled for b in at.button)
 
 
+@pytest.mark.slow
 def test_performance_50k_rows_within_m5_target(tmp_path: Path):
     """M-5 性能目標：約 5 万行（20 講座 × 365 日 × 7 チャネル = 51,100 行）でも集計・切替が 1 秒以内であること。"""
     db = tmp_path / "perf_50k.db"
