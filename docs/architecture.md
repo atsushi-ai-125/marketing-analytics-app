@@ -55,7 +55,7 @@ flowchart LR
     subgraph Logic["ロジック層 (Python / pandas)"]
         ING["取込・検証・正規化\n(日付統一/欠損日検知/異常検証)"]
         AGG_P["進捗・U字カーブ基準算出\n(progress.py)"]
-        AGG_C["CVR・CPA・欠損除外集計\n(channel_metrics.py)"]
+        AGG_C["CVR・CPA・欠損除外集計\n(channel_metrics/)"]
     end
     subgraph DB["データ層 (SQLite)"]
         SQLITE[("data/marketing_analytics.db\n4実績マスタ + 取込ログ")]
@@ -83,27 +83,38 @@ marketing-analytics-app/
 │   ├── db/
 │   │   ├── __init__.py
 │   │   ├── schema.py             # SQLite テーブル・インデックス作成
-│   │   └── repository.py         # UPSERT・クエリ取得・取込履歴保存
+│   │   └── repository/           # UPSERT・クエリ取得・取込履歴保存・欠損チェック（パッケージ分割済）
 │   ├── ingestion/
 │   │   ├── __init__.py
 │   │   ├── validators.py         # 必須列・型・負数・日付書式正規化(YYYYMMDD→YYYY-MM-DD)
-│   │   └── loader.py             # 4種CSV取込・冪等UPSERT・広告欠損日検知・警告生成
+│   │   ├── loader.py             # 4種CSV取込・冪等UPSERT・広告欠損日検知・警告生成
+│   │   └── master_service/       # 講座マスタ CRUD・楽観ロック・履歴記録・CSV出力 (R-2)
 │   ├── analytics/
 │   │   ├── __init__.py
 │   │   ├── constants.py          # チャネル対応表・しきい値・数値区分ラベル定数
 │   │   ├── progress.py           # 目標進捗・過去U字カーブ基準・必要日次ペース算出 (M-3)
-│   │   └── channel_metrics.py    # 全体CVR / チャネル別3段階CVR / 主・補助CPA集計 (M-2)
+│   │   ├── service.py            # Streamlit非依存のヘッドレス分析エントリ（O要件共通基盤）
+│   │   ├── channel_metrics/      # 全体CVR / チャネル別3段階CVR / 主・補助CPA集計 (M-2)
+│   │   ├── funnel/               # キーイベント別ファネル集計・過去ベンチマーク・時系列 (R-1)
+│   │   └── term_comparison/      # 同一講座前回比較・他講座標準ペース比較 (R-3)
 │   └── ui/
 │       ├── __init__.py
-│       ├── components.py         # 数値区分バッジ・計算式ツールチップ/定義パネル共通部品
+│       ├── components.py         # 数値区分バッジ・結論バナー・キャッシュ共通部品
 │       ├── page_progress.py      # 画面1: 目標進捗一覧 (M-3)
-│       ├── page_dashboard.py     # 画面2: 流入チャネル別時系列ダッシュボード (M-2)
-│       └── page_import.py        # 画面3: データ取り込み・検証レポート (M-1)
+│       ├── page_dashboard/       # 画面2: 流入チャネル別時系列ダッシュボード (M-2・入口: page.py)
+│       ├── page_funnel/          # 画面3: キーイベント別ファネル分析 (R-1・入口: page.py)
+│       ├── page_comparison/      # 画面4: 前回の募集回との比較 (R-3・入口: page.py)
+│       ├── page_import.py        # 管理1: データ取り込み・検証レポート (M-1)
+│       └── page_master.py        # 管理2: 講座・目標管理 (R-2)
 ├── tests/
-│   ├── test_ingestion.py         # 日付正規化・再取込冪等性・欠損日検知・異常値テスト
-│   ├── test_progress.py          # U字カーブ基準・遅れ判定・境界値テスト
-│   ├── test_channel_metrics.py   # CVR 2系統・CPA主/補助・0除算・欠損日両側除外テスト
-│   └── test_performance.py       # 5万行データ耐性・応答時間計測テスト (M-5)
+│   ├── test_ingestion.py             # 日付正規化・再取込冪等性・欠損日検知・異常値テスト
+│   ├── test_progress.py              # U字カーブ基準・遅れ判定・境界値テスト
+│   ├── test_channel_metrics.py       # CVR 2系統・CPA主/補助・0除算・欠損日両側除外テスト
+│   ├── test_funnel.py                # R-1 ファネル集計・ベンチマーク・UI状態共有テスト
+│   ├── test_term_comparison.py       # R-3 前回比較・他講座参考・UI導線テスト
+│   ├── test_master_service.py        # R-2 マスタCRUD・ロック・CSV往復テスト
+│   ├── test_foundation_hardening.py  # 取引境界・LP保護・全欠落検知・ヘッドレス分析テスト
+│   └── test_ui_and_performance.py    # 画面スモーク・5万行耐性・キャッシュ自動失効テスト (M-5)
 ├── data/                         # ローカル SQLite DB 保存先 (.gitignore 対象)
 ├── docs/                         # 要件・分析・仕様・設計ドキュメント
 └── private/                      # 配布資料・ダミーデータ原本 (.gitignore 対象)
