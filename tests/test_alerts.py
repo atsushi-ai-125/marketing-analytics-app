@@ -917,10 +917,12 @@ def test_ui_alerts_page_dry_run_deep_dive_and_progress_banner(tmp_path: Path) ->
     assert len(hist) >= 1
     assert any("Critical" in ta.value for ta in at.text_area)
 
-    # 3. 深掘りボタンでファネル分析へ term_id 引き継ぎ遷移できること
-    deep_btns = [b for b in at.button if b.key and b.key.startswith("alert_deepdive_")]
-    assert len(deep_btns) >= 1
-    deep_btns[0].click().run()
+    # 3. CVR 急落イベントの深掘りボタンでファネル分析へ term_id 引き継ぎ遷移できること
+    cvr_deep_btns = [
+        b for b in at.button if b.key and b.key.startswith("alert_deepdive_") and "cvr_drop:" in b.key
+    ]
+    assert len(cvr_deep_btns) >= 1
+    cvr_deep_btns[0].click().run()
     assert not at.exception
     assert at.session_state["active_page"] == "🔍 ファネル分析"
     assert at.session_state["selected_term_id"] == "UI-ALERT-01"
