@@ -258,7 +258,7 @@
   | 変更履歴と CSV 共存 | 案 B：専用 `master_change_logs` テーブル新設＋案内文のみ | テーブル責務が分離される | 過剰設計になり、古い CSV 再取込での上書き事故を実務上防げない | 不採用 |
 
 - **意思決定と選んだ理由**：
-  - すべて **案 A** を採用し、ロジック層（[master_service/](../src/ingestion/master_service/__init__.py)）と画面層（[page_master.py](../src/ui/page_master.py)）へ分離実装した。
+  - すべて **案 A** を採用し、ロジック層（[master_service/](../src/ingestion/master_service/__init__.py)）と画面層（[page_master/page.py](../src/ui/page_master/page.py)）へ分離実装した。
   - 安全ガードとして、①実績あり回（申込・広告・期間内 GA4）の `course_id` / `landing_page` ロック、②終了済み回の初期ロック（確認チェックで解除＋基準カーブ影響警告）、③`course_name` 変更時の同一 `course_id` 全回同期、④同一 LP 期間重複の画面入力時エラーブロック（CSV 取込と共通検証関数 [validators.py](../src/ingestion/validators.py) を共用）、⑤未終了かつ申込・広告 0 件のみ削除可能、を明確なマトリクスで統一した。
   - さらに実装後の PowerShell Codex レビューで得た全 10 件の境界・競合指摘（`BEGIN IMMEDIATE` による CRUD＋履歴記録の原子的トランザクション化、フォーム表示スナップショットによる楽観ロック、`term_id` 直接実績カウントと CSV 再取込時の `course_id` 変更保護、CSV 由来レガシー LP／重複回での目標編集許可、講座名差分あり時のみの同期、差分・警告署名付き確認チェック、一覧署名による選択リセット、日付空欄耐性）をすべて修正し、回帰単体テストを追加した。
 
@@ -291,6 +291,7 @@
 - 第 2 弾として `src/db/repository.py`（総行数 1,442 行）をパッケージ `src/db/repository/` 配下の 7 ファイル（最大 340 行、`__init__.py` で後方互換エクスポート維持）へ分割した。
 - 第 3〜5 弾として残るロジック層 1,000 行超の 3 モジュールを同様にパッケージ分割した：`src/analytics/term_comparison.py`（1,473 行 → 8 ファイル・最大 346 行）、`src/ingestion/master_service.py`（1,060 行 → 6 ファイル・最大 363 行）、`src/analytics/funnel.py`（1,016 行 → 7 ファイル・最大 304 行）。
 - 第 6〜8 弾として UI 層 1,000 行超の 3 画面を同様にパッケージ分割し、リポジトリ内の 1,000 行超ファイルをすべて解消した：`src/ui/page_dashboard.py`（1,425 行 → 8 ファイル・最大 380 行）、`src/ui/page_funnel.py`（1,257 行 → 6 ファイル・最大 393 行）、`src/ui/page_comparison.py`（1,114 行 → 7 ファイル・最大 339 行）。あわせて [architecture.md](architecture.md) のディレクトリ構成図および本ドキュメントの旧パスリンクを最新化した。
+- 第 9〜10 弾（2026-12-07）として 800〜900 行台の UI 層 2 モジュールも同様にパッケージ分割した：`src/ui/components.py`（932 行 → 6 ファイル・最大 321 行）、`src/ui/page_master.py`（887 行 → 6 ファイル・最大 326 行）。これで全ソースファイルの最大行数は 574 行以下となった。
 
 
 

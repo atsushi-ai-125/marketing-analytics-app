@@ -99,13 +99,13 @@ marketing-analytics-app/
 │   │   └── term_comparison/      # 同一講座前回比較・他講座標準ペース比較 (R-3)
 │   └── ui/
 │       ├── __init__.py
-│       ├── components.py         # 数値区分バッジ・結論バナー・キャッシュ共通部品
+│       ├── components/           # 共通CSS・バッジ・結論バナー・世代キャッシュ・共有状態（パッケージ分割済）
 │       ├── page_progress.py      # 画面1: 目標進捗一覧 (M-3)
 │       ├── page_dashboard/       # 画面2: 流入チャネル別時系列ダッシュボード (M-2・入口: page.py)
 │       ├── page_funnel/          # 画面3: キーイベント別ファネル分析 (R-1・入口: page.py)
 │       ├── page_comparison/      # 画面4: 前回の募集回との比較 (R-3・入口: page.py)
 │       ├── page_import.py        # 管理1: データ取り込み・検証レポート (M-1)
-│       └── page_master.py        # 管理2: 講座・目標管理 (R-2)
+│       └── page_master/          # 管理2: 講座・目標管理 (R-2・入口: page.py)
 ├── tests/
 │   ├── test_ingestion.py             # 日付正規化・再取込冪等性・欠損日検知・異常値テスト
 │   ├── test_progress.py              # U字カーブ基準・遅れ判定・境界値テスト
@@ -203,7 +203,7 @@ marketing-analytics-app/
 ### 5.4 UI/UX デザイン・配色・PDF 静止画伝達ルール（UI/UX レビュー反映・2026-12-02 確定）
 初期完成版の実操作クロスレビュー（[ui_ux_review_proposals.md](ui_ux_review_proposals.md)）を経て、以下のデザインルールを標準方針として採用する。
 
-1. **色の意味の統一とテーマ・カード型レイアウト（`.streamlit/config.toml`, `src/ui/components.py`）**
+1. **色の意味の統一とテーマ・カード型レイアウト（`.streamlit/config.toml`, `src/ui/components/styles.py`）**
    - 操作部品（ボタン・選択中メニュー・タグ・タブ下線）のテーマ色は **青系（`#1d4ed8`）** に統一し、**赤・黄・緑は進捗判定（遅れ・要注意・順調）専用**とする。
    - ページ全体の地色を **薄いグレー（`#f1f5f9`）**、サイドバーおよび各セクション（`st.container(border=True, key="card_...")`）を **白い枠付きカード（`#ffffff`＋軽い影）** とし、のっぺり感を防いでセクション間の境界（特にセクション A［確定実数］とセクション B［GA4 計測値］）を視覚的に明確化する。
    - `client.toolbarMode = "minimal"` を設定し、右上の `Deploy` ボタン等の開発者向け表示を非表示とする。
