@@ -7,6 +7,8 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
+from src.alerts.config import resolve_alert_config_path
+from src.alerts.evaluator import evaluate_alerts_with_coverage
 from src.analytics.channel_metrics import DashboardAnalysisResult
 from src.analytics.progress import ReferenceCurveModel
 from src.analytics.service import (
@@ -19,6 +21,7 @@ from src.analytics.service import (
 )
 from src.analytics.term_comparison import TermComparisonResult
 from src.db.repository import (
+    count_unacknowledged_alerts,
     get_database_summary,
     get_term_actual_data_summary,
     load_ads_daily,
@@ -309,6 +312,71 @@ def _load_all_tables_impl(
 def load_all_tables_cached(db_path_str: str) -> dict[str, object]:
     """後方互換用：SQLite の 4 テーブルとサマリーを世代付きキャッシュ読込する。"""
     return _load_all_tables_impl(db_path_str, get_db_version_token(db_path_str))
+
+
+def _get_alert_config_token() -> tuple[str, int]:
+    cfg_path = resolve_alert_config_path()
+    try:
+        mtime = cfg_path.stat().st_mtime_ns if cfg_path.exists() else 0
+    except OSError:
+        mtime = 0
+    return (str(cfg_path), mtime)
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _load_alert_snapshot_impl(
+    db_path_str: str,
+    reference_date: str,
+    db_version: tuple[int, int, int, int, int],
+    cfg_token: tuple[str, int],
+) -> dict[str, object]:
+    _ = (db_version, cfg_token)
+    ref_d, evaluated_terms, events, cfg, coverage = evaluate_alerts_with_coverage(
+        db_path=Path(db_path_str),
+        reference_date=reference_date,
+    )
+    return {
+        "reference_date": ref_d,
+        "evaluated_terms": evaluated_terms,
+        "events": events,
+        "config": cfg,
+        "coverage": coverage,
+    }
+
+
+def load_alert_snapshot_cached(
+    db_path_str: str,
+    reference_date: str,
+) -> dict[str, object]:
+    """Pull 画面（🔔 アラート・通知）向けに最新基準日の検知スナップショットを世代付きキャッシュ算出する。"""
+    return _load_alert_snapshot_impl(
+        db_path_str,
+        reference_date,
+        get_db_version_token(db_path_str),
+        _get_alert_config_token(),
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _load_unacknowledged_alert_counts_impl(
+    db_path_str: str,
+    reference_date: str | None,
+    db_version: tuple[int, int, int, int, int],
+) -> dict[str, int]:
+    _ = db_version
+    return count_unacknowledged_alerts(db_path=Path(db_path_str), reference_date=reference_date)
+
+
+def load_unacknowledged_alert_counts_cached(
+    db_path_str: str,
+    reference_date: str | None = None,
+) -> dict[str, int]:
+    """トップ画面 1 行バナー向けに未確認アラート件数を軽量キャッシュ取得する。"""
+    return _load_unacknowledged_alert_counts_impl(
+        db_path_str,
+        reference_date,
+        get_db_version_token(db_path_str),
+    )
 
 
 def clear_data_cache() -> None:

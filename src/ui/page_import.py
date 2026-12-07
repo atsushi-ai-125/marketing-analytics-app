@@ -69,6 +69,7 @@ def _extract_preview_date_range(raw_df: pd.DataFrame) -> str:
 
 def render_page_import(
     on_go_master: Callable[[], None] | None = None,
+    on_open_alerts: Callable[[], None] | None = None,
 ) -> None:
     """画面 3：データ取り込み・検証画面を描画する。"""
     st.title("📥 データ取り込み・検証")
@@ -170,6 +171,13 @@ def render_page_import(
             st.subheader("取り込み・検証レポート")
             if last_report.all_succeeded:
                 st.success("選択したすべての CSV ファイルを正常に取り込み、ダッシュボードへ反映しました。")
+                if on_open_alerts is not None:
+                    if st.button(
+                        "🔔 アラート画面で最新データを点検する",
+                        key="import_open_alerts_btn",
+                    ):
+                        on_open_alerts()
+                        st.rerun()
             else:
                 st.error("一部のファイルで検証エラーが発生しました（エラーのあったファイルは取り込まれていません）。")
 
