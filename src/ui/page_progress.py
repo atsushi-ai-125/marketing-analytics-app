@@ -38,6 +38,7 @@ from src.ui.components import (
     get_active_db_path,
     load_progress_analysis_cached,
     load_sidebar_context_cached,
+    load_unacknowledged_alert_counts_cached,
     render_empty_db_guide,
     render_missing_reference_date_guide,
     render_page_guide,
@@ -178,6 +179,7 @@ def render_page_progress(
     on_go_import: Callable[[], None],
     on_open_dashboard: Callable[[str], None],
     on_open_comparison: Callable[[str], None] | None = None,
+    on_open_alerts: Callable[[], None] | None = None,
 ) -> None:
     """画面 1：目標進捗一覧を描画する。"""
     st.title("📊 目標進捗・ギャップ一覧")
@@ -203,6 +205,24 @@ def render_page_progress(
 
     ref_date = str(summary["reference_date"])
     progress_df, curve_model = load_progress_analysis_cached(str(db_path), ref_date)
+
+    # 未確認の Critical アラートがある場合のみ、1 行の誘導バナーを表示
+    alert_counts = load_unacknowledged_alert_counts_cached(str(db_path), ref_date)
+    if alert_counts.get("critical", 0) > 0:
+        c_al_msg, c_al_btn = st.columns([4.2, 1.4])
+        with c_al_msg:
+            st.error(
+                f"🔔 未確認の緊急アラート（Critical）が **{alert_counts['critical']} 件** あります（基準日 {ref_date}）。"
+            )
+        with c_al_btn:
+            if on_open_alerts is not None and st.button(
+                "🔔 アラートを確認",
+                type="primary",
+                width="stretch",
+                key="progress_open_alerts_btn",
+            ):
+                on_open_alerts()
+                st.rerun()
 
     # 外的要因リスクに関する簡潔な常設注記（線形フォールバック時は暫定適用を明示）
     if curve_model.uses_linear_fallback:

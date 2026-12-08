@@ -20,6 +20,7 @@ from src.ui.components.cache import (
     clear_data_cache,
     get_active_db_path,
     get_db_version_token,
+    load_alert_snapshot_cached,
     load_all_tables_cached,
     load_dashboard_analysis_cached,
     load_funnel_auxiliary_cached,
@@ -29,6 +30,7 @@ from src.ui.components.cache import (
     load_sidebar_context_cached,
     load_term_comparison_cached,
     load_term_filter_meta_cached,
+    load_unacknowledged_alert_counts_cached,
 )
 from src.ui.components.formatters import (
     fmt_float,
@@ -94,6 +96,7 @@ __all__ = [
     "granularity_suffix",
     "has_isolated_valid_point",
     "inject_custom_css",
+    "load_alert_snapshot_cached",
     "load_all_tables_cached",
     "load_dashboard_analysis_cached",
     "load_funnel_auxiliary_cached",
@@ -103,6 +106,7 @@ __all__ = [
     "load_sidebar_context_cached",
     "load_term_comparison_cached",
     "load_term_filter_meta_cached",
+    "load_unacknowledged_alert_counts_cached",
     "parse_date_range_selection",
     "render_badge_html",
     "render_conclusion_banner",
