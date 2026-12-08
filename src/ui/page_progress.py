@@ -15,6 +15,7 @@ import streamlit as st
 from src.analytics.constants import (
     BADGE_ACTUAL,
     BADGE_AD_ACTUAL,
+    BADGE_ESTIMATE,
     BADGE_REFERENCE_CURVE,
     BADGE_REFERENCE_LINEAR,
     LABEL_MISSING,
@@ -26,6 +27,7 @@ from src.analytics.constants import (
     STATUS_ON_TRACK,
     STATUS_WARNING,
 )
+from src.analytics.forecast import TermForecastResult
 from src.analytics.progress import ReferenceCurveModel
 from src.ui.components import (
     fmt_float,
@@ -36,6 +38,7 @@ from src.ui.components import (
     fmt_signed_pct_pt,
     fmt_status_badge,
     get_active_db_path,
+    load_forecast_analysis_cached,
     load_progress_analysis_cached,
     load_sidebar_context_cached,
     load_unacknowledged_alert_counts_cached,
@@ -45,6 +48,7 @@ from src.ui.components import (
     render_section_footer,
     render_section_header,
 )
+from src.ui.page_forecast import format_progress_forecast_cell
 
 
 def _fmt_apps_cell(val: object, no_data: bool, missing_days: int) -> str:
@@ -74,7 +78,11 @@ def _fmt_budget_util_cell(val: object, is_missing: bool, missing_days: int) -> s
     return base
 
 
-def _build_display_table(df: pd.DataFrame, is_active: bool) -> pd.DataFrame:
+def _build_display_table(
+    df: pd.DataFrame,
+    is_active: bool,
+    forecast_by_term: dict[str, TermForecastResult] | None = None,
+) -> pd.DataFrame:
     """画面表示用に整形した進捗テーブルを返す（見出しに出所バッジがあるため列名は簡潔化）。"""
     rows = []
     for r in df.itertuples(index=False):
@@ -98,6 +106,10 @@ def _build_display_table(df: pd.DataFrame, is_active: bool) -> pd.DataFrame:
             row["指数 R"] = fmt_float(r.pace_index, 2)
             row["必要/日"] = fmt_float(r.required_daily_pace, 1, " 件")
             row["直近7日/日"] = fmt_float(r.recent_7d_avg, 1, " 件")
+            if forecast_by_term is not None:
+                row["着地見込み【推定】"] = format_progress_forecast_cell(
+                    forecast_by_term.get(str(r.term_id))
+                )
         else:
             row["募集期間"] = f"{r.recruitment_start} 〜 {r.recruitment_end}"
             row["広告費実績"] = _fmt_ad_cost_cell(r.actual_ad_cost_jpy, ad_is_missing, ad_missing)
@@ -205,6 +217,7 @@ def render_page_progress(
 
     ref_date = str(summary["reference_date"])
     progress_df, curve_model = load_progress_analysis_cached(str(db_path), ref_date)
+    forecast_by_term = load_forecast_analysis_cached(str(db_path), ref_date).by_term_id
 
     # 未確認の Critical アラートがある場合のみ、1 行の誘導バナーを表示
     alert_counts = load_unacknowledged_alert_counts_cached(str(db_path), ref_date)
@@ -272,7 +285,7 @@ def render_page_progress(
     with st.container(border=True, key="card_progress_active"):
         render_section_header(
             title=f"1. 今すぐ対応が必要な講座（募集中・遅れ優先表示｜基準日 {ref_date}）",
-            badges=[BADGE_ACTUAL, ref_badge, BADGE_AD_ACTUAL],
+            badges=[BADGE_ACTUAL, ref_badge, BADGE_AD_ACTUAL, BADGE_ESTIMATE],
             box_variant="actual",
         )
 
@@ -312,7 +325,7 @@ def render_page_progress(
                     )
 
             st.dataframe(
-                _build_display_table(active_df, is_active=True),
+                _build_display_table(active_df, is_active=True, forecast_by_term=forecast_by_term),
                 width="stretch",
                 hide_index=True,
             )

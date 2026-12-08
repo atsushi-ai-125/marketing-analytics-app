@@ -10,11 +10,14 @@ import streamlit as st
 from src.alerts.config import resolve_alert_config_path
 from src.alerts.evaluator import evaluate_alerts_with_coverage
 from src.analytics.channel_metrics import DashboardAnalysisResult
+from src.analytics.forecast import BacktestReport, ForecastAnalysisResult
 from src.analytics.progress import ReferenceCurveModel
 from src.analytics.service import (
     load_completed_funnel_benchmarks,
     load_term_filter_metadata,
     run_dashboard_analysis,
+    run_forecast_analysis,
+    run_forecast_backtest,
     run_funnel_auxiliary_analysis,
     run_progress_analysis,
     run_term_comparison_analysis,
@@ -373,6 +376,50 @@ def load_unacknowledged_alert_counts_cached(
 ) -> dict[str, int]:
     """トップ画面 1 行バナー向けに未確認アラート件数を軽量キャッシュ取得する。"""
     return _load_unacknowledged_alert_counts_impl(
+        db_path_str,
+        reference_date,
+        get_db_version_token(db_path_str),
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=16)
+def _load_forecast_analysis_impl(
+    db_path_str: str,
+    reference_date: str,
+    db_version: tuple[int, int, int, int, int],
+) -> ForecastAnalysisResult:
+    _ = db_version
+    return run_forecast_analysis(db_path=Path(db_path_str), reference_date=reference_date)
+
+
+def load_forecast_analysis_cached(
+    db_path_str: str,
+    reference_date: str,
+) -> ForecastAnalysisResult:
+    """O-3（着地予測）向けに軽量申込＋マスタのみで全募集回予測を世代付きキャッシュ算出する。"""
+    return _load_forecast_analysis_impl(
+        db_path_str,
+        reference_date,
+        get_db_version_token(db_path_str),
+    )
+
+
+@st.cache_data(show_spinner=False, max_entries=8)
+def _load_forecast_backtest_impl(
+    db_path_str: str,
+    reference_date: str,
+    db_version: tuple[int, int, int, int, int],
+) -> BacktestReport:
+    _ = db_version
+    return run_forecast_backtest(db_path=Path(db_path_str), reference_date=reference_date)
+
+
+def load_forecast_backtest_cached(
+    db_path_str: str,
+    reference_date: str,
+) -> BacktestReport:
+    """O-3 バックテスト結果を明示実行トリガー向けに世代付きキャッシュ算出する。"""
+    return _load_forecast_backtest_impl(
         db_path_str,
         reference_date,
         get_db_version_token(db_path_str),
