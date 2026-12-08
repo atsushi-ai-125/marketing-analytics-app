@@ -18,7 +18,7 @@ from src.analytics.forecast.report_formatter import (
     backtest_report_to_dict,
     format_backtest_markdown,
 )
-from src.db.repository import get_reference_date, load_applications_daily_up_to_date, load_course_master
+from src.db.repository import load_forecast_inputs_snapshot
 from src.db.schema import get_default_db_path
 
 
@@ -62,12 +62,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     db_path = Path(args.db_path) if args.db_path else get_default_db_path()
 
     try:
-        ref_date = args.reference_date or get_reference_date(db_path)
+        ref_date, master_df, apps_df = load_forecast_inputs_snapshot(
+            db_path, reference_date=args.reference_date
+        )
         if not ref_date:
             print("[INFO] 評価可能な実績データが DB に登録されていません。", file=sys.stderr)
             return 1
-        master_df = load_course_master(db_path)
-        apps_df = load_applications_daily_up_to_date(db_path, reference_date=ref_date)
         report = run_backtest(master_df=master_df, apps_df=apps_df, reference_date=str(ref_date))
     except Exception as exc:
         print(f"[ERROR] バックテスト実行に失敗しました: {exc}", file=sys.stderr)

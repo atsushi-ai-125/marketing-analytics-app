@@ -86,11 +86,16 @@ def evaluate_forecast_banner(analysis: ForecastAnalysisResult) -> tuple[str, str
         top = in_range[0]
         gap_txt = fmt_signed_int(top.forecast_minus_target)
         extra = f"ほか {len(in_range) - 1} 講座" if len(in_range) > 1 else ""
+        range_reason = (
+            "過去形状レンジ上限では目標圏内です。"
+            if top.range_available
+            else "シナリオ幅は算出不可（有効参照回不足）ですが、点予測が目標の 95% 以上のため要注意です。"
+        )
         return (
             "warning",
             f"🟡 {top.course_name}（{top.term_id}）{extra}がレンジ圏内（要注意）です（基準日 {analysis.reference_date}）",
             (
-                f"標準予測は目標未満（目標差 {gap_txt} 件【推定値】）ですが、過去形状レンジ上限では目標圏内です。"
+                f"標準予測は目標未満（目標差 {gap_txt} 件【推定値】）。{range_reason}"
                 "残期間ペースとチャネル状況を確認してください。"
             ),
         )

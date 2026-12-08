@@ -42,8 +42,8 @@ from src.db.repository import (
     load_ads_daily_for_progress,
     load_applications_daily,
     load_applications_daily_for_progress,
-    load_applications_daily_up_to_date,
     load_course_master,
+    load_forecast_inputs_snapshot,
     load_ga4_daily,
     load_ga4_daily_presence_summary,
     load_lp_ga4_channels,
@@ -565,10 +565,12 @@ def run_forecast_analysis(
     reference_date: str | None = None,
     config: ForecastConfig | None = None,
 ) -> ForecastAnalysisResult:
-    """O-3（着地予測・フォーキャスト）を軽量 SQL（基準日上限付き申込＋マスタのみ）でヘッドレス実行する。"""
-    ref_date = _resolve_reference_date(db_path, reference_date)
-    master_df = load_course_master(db_path)
-    apps_df = load_applications_daily_up_to_date(db_path, reference_date=ref_date)
+    """O-3（着地予測・フォーキャスト）を単一スナップショット（基準日上限付き申込＋マスタ）でヘッドレス実行する。"""
+    ref_date, master_df, apps_df = load_forecast_inputs_snapshot(
+        db_path=db_path, reference_date=reference_date
+    )
+    if ref_date is None:
+        raise ValueError("基準日（取り込み済み実績データ）が存在しません。")
     return compute_all_term_forecasts(
         master_df=master_df,
         apps_df=apps_df,
@@ -582,10 +584,12 @@ def run_forecast_backtest(
     reference_date: str | None = None,
     config: ForecastConfig | None = None,
 ) -> BacktestReport:
-    """O-3 バックテスト（時系列順・LOO・LOCO）をヘッドレス実行する。"""
-    ref_date = _resolve_reference_date(db_path, reference_date)
-    master_df = load_course_master(db_path)
-    apps_df = load_applications_daily_up_to_date(db_path, reference_date=ref_date)
+    """O-3 バックテスト（時系列順・LOO・LOCO）を単一スナップショットでヘッドレス実行する。"""
+    ref_date, master_df, apps_df = load_forecast_inputs_snapshot(
+        db_path=db_path, reference_date=reference_date
+    )
+    if ref_date is None:
+        raise ValueError("基準日（取り込み済み実績データ）が存在しません。")
     return run_backtest(
         master_df=master_df,
         apps_df=apps_df,

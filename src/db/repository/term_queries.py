@@ -7,6 +7,8 @@ from typing import Iterable
 
 import pandas as pd
 
+from src.db.repository.common import get_reference_date_in_conn
+from src.db.repository.master import load_course_master_in_conn
 from src.db.schema import (
     DEFAULT_DB_PATH,
     get_connection,
@@ -292,12 +294,11 @@ def load_term_ga4_overall_summaries(
         return pd.read_sql_query(sql, conn, params=params)
 
 
-def load_applications_daily_up_to_date(
-    db_path: Path | str = DEFAULT_DB_PATH,
+def _query_applications_daily_up_to_date(
+    conn,
     reference_date: str | None = None,
 ) -> pd.DataFrame:
-    """着地予測（O-3）向けに基準日上限（date <= reference_date）付きで募集期間内の申込実績のみを取得する。"""
-    init_db(db_path)
+    """既存コネクション上で基準日上限（date <= reference_date）付きで募集期間内の申込実績を取得する。"""
     params: list[object] = []
     ref_clause = ""
     if reference_date is not None:
@@ -320,5 +321,34 @@ def load_applications_daily_up_to_date(
           {ref_clause}
         ORDER BY a.date ASC, a.term_id ASC
     """
+    return pd.read_sql_query(sql, conn, params=params)
+
+
+def load_applications_daily_up_to_date(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    reference_date: str | None = None,
+) -> pd.DataFrame:
+    """着地予測（O-3）向けに基準日上限（date <= reference_date）付きで募集期間内の申込実績のみを取得する。"""
+    init_db(db_path)
     with get_connection(db_path) as conn:
-        return pd.read_sql_query(sql, conn, params=params)
+        return _query_applications_daily_up_to_date(conn, reference_date=reference_date)
+
+
+def load_forecast_inputs_snapshot(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    reference_date: str | None = None,
+) -> tuple[str | None, pd.DataFrame, pd.DataFrame]:
+    """着地予測・バックテスト向けに基準日・マスタ・基準日上限付き申込実績を単一スナップショットで取得する。"""
+    init_db(db_path)
+    with get_read_transaction(db_path) as conn:
+        resolved_ref = (
+            str(reference_date)
+            if reference_date is not None
+            else get_reference_date_in_conn(conn)
+        )
+        master_df = load_course_master_in_conn(conn)
+        if resolved_ref is None or master_df.empty:
+            empty_apps = pd.DataFrame(columns=["date", "course_id", "term_id", "applications"])
+            return resolved_ref, master_df, empty_apps
+        apps_df = _query_applications_daily_up_to_date(conn, reference_date=resolved_ref)
+    return resolved_ref, master_df, apps_df

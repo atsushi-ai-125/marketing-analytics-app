@@ -174,6 +174,25 @@ def build_forecast_reference_curve(
     )
 
 
+FLOAT_CMP_TOL = 1e-9
+
+
+def is_at_least(value: float, threshold: float, tol: float = FLOAT_CMP_TOL) -> bool:
+    """浮動小数点誤差を許容して value >= threshold を判定する。"""
+    return float(value) + tol >= float(threshold)
+
+
+def is_within_range(
+    value: float,
+    low: float,
+    high: float,
+    tol: float = FLOAT_CMP_TOL,
+) -> bool:
+    """浮動小数点誤差を許容して low <= value <= high を判定する。"""
+    v = float(value)
+    return (float(low) - tol) <= v <= (float(high) + tol)
+
+
 def classify_forecast_outlook(
     status: str,
     point_forecast: float | None,
@@ -184,10 +203,10 @@ def classify_forecast_outlook(
     if status != FORECAST_STATUS_OK or point_forecast is None or target_applications <= 0:
         return OUTLOOK_UNAVAILABLE, "info"
     target = float(target_applications)
-    if point_forecast >= target:
+    if is_at_least(point_forecast, target):
         return OUTLOOK_ON_TARGET, "ok"
-    if (range_high is not None and range_high >= target) or (
-        range_high is None and point_forecast >= target * 0.95
+    if (range_high is not None and is_at_least(range_high, target)) or (
+        range_high is None and is_at_least(point_forecast, target * 0.95)
     ):
         return OUTLOOK_IN_RANGE, "warning"
     return OUTLOOK_BELOW_TARGET, "danger"
@@ -376,8 +395,8 @@ def _build_trajectory_and_range(
         lo_val: float | None = None
         hi_val: float | None = None
         if range_available and range_lo_arr is not None and range_hi_arr is not None:
-            lo_val = min(cum_forecast, float(range_lo_arr[f_idx]))
-            hi_val = max(cum_forecast, float(range_hi_arr[f_idx]))
+            lo_val = float(range_lo_arr[f_idx])
+            hi_val = float(range_hi_arr[f_idx])
 
         points.append(
             DailyForecastPoint(

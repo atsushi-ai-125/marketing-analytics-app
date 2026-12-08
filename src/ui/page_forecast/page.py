@@ -217,7 +217,7 @@ def _render_section3_backtest_fragment(db_path_str: str, ref_date: str) -> None:
 
         render_section_footer(
             short_note=(
-                f"基準日 {ref_date} ｜ デフォルトモデル M1（W=7日固定、cut_date より後の未来行・未完了回は遮断）。全 5 モデル比較・回別誤差は CLI で出力できます。"
+                f"基準日 {ref_date} ｜ 対象回の cut_date 以降の未来行は全軸で遮断。評価日当時の再現精度は時系列順を参照（LOO・LOCO は後に終了した他回も含む比較）。全 5 モデル比較・回別誤差は CLI で出力できます。"
             ),
             popover_label="❓ 評価軸・CLI 実行方法",
             popover_md=(

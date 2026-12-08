@@ -28,11 +28,14 @@ from src.analytics.forecast.models import (
     NOMINAL_EVAL_RATIOS,
 )
 from src.analytics.forecast.predictors import (
+    _exclude_term_from_curve,
     _inspect_term_apps_state,
     _to_date,
     build_forecast_reference_curve,
     forecast_single_term,
     index_apps_up_to_date,
+    is_at_least,
+    is_within_range,
 )
 from src.analytics.progress import ReferenceCurveModel
 
@@ -117,14 +120,16 @@ def _evaluate_single_case(
     in_range: bool | None = None
     rel_width: float | None = None
     if res.range_available and res.range_low is not None and res.range_high is not None:
-        in_range = res.range_low <= float(final_actual) <= res.range_high
+        in_range = is_within_range(float(final_actual), res.range_low, res.range_high)
         if final_actual > 0:
             rel_width = (res.range_high - res.range_low) / float(final_actual)
 
     target_apps = int(getattr(term, "target_applications"))
     target_match: bool | None = None
     if is_ok and res.point_forecast is not None and target_apps > 0:
-        target_match = (res.point_forecast >= float(target_apps)) == (final_actual >= target_apps)
+        target_match = is_at_least(res.point_forecast, float(target_apps)) == (
+            final_actual >= target_apps
+        )
 
     return BacktestPointResult(
         eval_axis=eval_axis,
@@ -328,6 +333,43 @@ def aggregate_backtest_metrics(
     return tuple(summaries)
 
 
+def _slice_single_term_apps(
+    apps_indexed_full: tuple[dict[tuple[str, str] | str, dict[str, int]], bool],
+    course_id: str,
+    term_id: str,
+    cut_date: str,
+) -> tuple[dict[tuple[str, str] | str, dict[str, int]], bool]:
+    """全期間索引から対象 1 回分のみ date <= cut_date で切り出し、辞書肥大化と未来リークを防ぐ。"""
+    apps_map, has_cid = apps_indexed_full
+    key: tuple[str, str] | str = (course_id, term_id) if has_cid else term_id
+    full_day_map = apps_map.get(key, {})
+    return ({key: {d: v for d, v in full_day_map.items() if d <= cut_date}}, has_cid)
+
+
+def _exclude_course_from_curve(
+    base_curve: ReferenceCurveModel,
+    term_to_course: dict[str, str],
+    exclude_course_id: str,
+) -> ReferenceCurveModel:
+    """構築済み ReferenceCurveModel から同一 course_id の全回を O(N) 辞書フィルタで除外する。"""
+    rem_curves = {
+        k: v
+        for k, v in base_curve.term_curves.items()
+        if term_to_course.get(k) != exclude_course_id
+    }
+    rem_ids = tuple(
+        k
+        for k in base_curve.completed_term_ids
+        if term_to_course.get(k) != exclude_course_id
+    )
+    return ReferenceCurveModel(
+        completed_term_ids=rem_ids,
+        term_curves=rem_curves,
+        uses_linear_fallback=(len(rem_ids) == 0),
+        excluded_terms=base_curve.excluded_terms,
+    )
+
+
 def run_backtest(
     master_df: pd.DataFrame,
     apps_df: pd.DataFrame,
@@ -339,10 +381,14 @@ def run_backtest(
     ref_str = _to_date(reference_date).strftime("%Y-%m-%d")
     apps_indexed_full = index_apps_up_to_date(apps_df, ref_str)
     eligible, excluded_terms = _select_backtest_eligible_terms(master_df, apps_indexed_full, ref_str)
+    base_curve = build_forecast_reference_curve(master_df, apps_indexed_full, ref_str)
+    term_to_course = (
+        {str(r.term_id): str(r.course_id) for r in master_df.itertuples(index=False)}
+        if not master_df.empty
+        else {}
+    )
 
     point_results: list[BacktestPointResult] = []
-    cut_apps_cache: dict[str, tuple[dict[tuple[str, str] | str, dict[str, int]], bool]] = {}
-
     for term, final_actual in eligible:
         tid = str(getattr(term, "term_id"))
         cid = str(getattr(term, "course_id"))
@@ -350,21 +396,15 @@ def run_backtest(
         end_dt = _to_date(str(getattr(term, "recruitment_end")))
         total_days = (end_dt - start_dt).days + 1
 
-        loo_curve = build_forecast_reference_curve(
-            master_df, apps_indexed_full, ref_str, exclude_term_id=tid
-        )
-        loco_curve = build_forecast_reference_curve(
-            master_df, apps_indexed_full, ref_str, exclude_course_id=cid
-        )
+        loo_curve = _exclude_term_from_curve(base_curve, tid)
+        loco_curve = _exclude_course_from_curve(base_curve, term_to_course, cid)
 
         for ratio in NOMINAL_EVAL_RATIOS:
             cut_day = max(1, min(total_days - 1, round(total_days * ratio)))
             cut_date = (start_dt + timedelta(days=cut_day - 1)).strftime("%Y-%m-%d")
-            if cut_date not in cut_apps_cache:
-                cut_apps_cache[cut_date] = index_apps_up_to_date(apps_df, cut_date)
-            apps_cut = cut_apps_cache[cut_date]
+            apps_cut_single = _slice_single_term_apps(apps_indexed_full, cid, tid, cut_date)
             expanding_curve = build_forecast_reference_curve(
-                master_df, apps_cut, cut_date, exclude_term_id=tid
+                master_df, apps_indexed_full, cut_date, exclude_term_id=tid
             )
 
             axis_curves = (
@@ -377,7 +417,7 @@ def run_backtest(
                     point_results.append(
                         _evaluate_single_case(
                             axis, term, final_actual, ratio, cut_day, total_days,
-                            cut_date, apps_cut, curve, model_name, cfg,
+                            cut_date, apps_cut_single, curve, model_name, cfg,
                         )
                     )
 

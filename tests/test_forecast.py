@@ -47,12 +47,14 @@ from src.analytics.forecast.cli import main as forecast_cli_main
 from src.analytics.service import run_forecast_analysis, run_forecast_backtest
 from src.db.repository import (
     load_applications_daily_up_to_date,
+    load_forecast_inputs_snapshot,
     upsert_ads_daily,
     upsert_applications_daily,
     upsert_course_master,
     upsert_ga4_daily,
 )
 from src.db.schema import init_db
+from src.ui.page_forecast.helpers import evaluate_forecast_banner
 
 
 def _make_term_row(
@@ -481,6 +483,100 @@ def test_db_service_and_cli_smoke(tmp_path: Path) -> None:
     parsed_json = json.loads(json_out.read_text(encoding="utf-8"))
     assert parsed_json["evaluated_term_ids"] == ["R1", "R2"]
     db.unlink()
+
+
+def test_codex_review_regressions_float_ra_banner_snapshot_and_backtest_invariance(
+    tmp_path: Path,
+) -> None:
+    """Codex 指摘 #1〜#5 の回帰テスト（浮動小数点誤差・R-A純粋幅・バナー文言・スナップショット・未来改変不変）。"""
+    # #1: 募集25日・7日目実績7件・目標25件（7/(7/25) = 24.999999999999996）が達成見込み＆target_match=Trueになること
+    master_25 = pd.DataFrame([_make_term_row("T25", "C25", "2026-01-01", "2026-01-25", target=25)])
+    apps_25 = pd.DataFrame(_make_daily_apps("C25", "T25", "2026-01-01", [1] * 25))
+    fc_25 = compute_all_term_forecasts(master_25, apps_25, reference_date="2026-01-07").by_term_id["T25"]
+    assert fc_25.point_forecast == pytest.approx(25.0, abs=1e-12)
+    assert fc_25.outlook_status == OUTLOOK_ON_TARGET
+
+    bt_25 = run_backtest(master_25, apps_25, reference_date="2026-02-01")
+    t25_m0a_30 = next(
+        p for p in bt_25.point_results
+        if p.eval_axis == EVAL_AXIS_EXPANDING and p.nominal_ratio == 0.30 and p.model_name == MODEL_M0A
+    )
+    assert t25_m0a_30.target_match is True
+
+    # #2: M2 点予測 (~114.62) が過去有効2回 (112.5) の外に出ても R-A レンジは純粋 min〜max (112.5) を維持し拡張されないこと
+    master_ra = pd.DataFrame(
+        [
+            _make_term_row("REF-A", "C01", "2026-01-01", "2026-01-10", target=100),
+            _make_term_row("REF-B", "C02", "2026-02-01", "2026-02-10", target=100),
+            _make_term_row("CUR-1", "C03", "2026-03-01", "2026-03-10", target=120),
+        ]
+    )
+    apps_ra = pd.DataFrame(
+        _make_daily_apps("C01", "REF-A", "2026-01-01", [20, 10, 10, 10, 10, 5, 5, 10, 10, 10])
+        + _make_daily_apps("C02", "REF-B", "2026-02-01", [10] * 10)
+        + _make_daily_apps("C03", "CUR-1", "2026-03-01", [10, 10, 10, 10, 10, 10, 10, 20])
+    )
+    res_m2 = compute_all_term_forecasts(
+        master_ra, apps_ra, reference_date="2026-03-08", model_name=MODEL_M2
+    ).by_term_id["CUR-1"]
+    assert res_m2.point_forecast == pytest.approx(90.0 + (80.0 / 0.65) * 0.20, abs=1e-10)
+    assert res_m2.range_available is True
+    assert res_m2.range_low == pytest.approx(112.5, abs=1e-10)
+    assert res_m2.range_high == pytest.approx(112.5, abs=1e-10)
+
+    # #3: レンジ不可（完了回0件）かつ 95%以上100%未満の要注意バナーが「過去形状レンジ上限」と言わないこと
+    master_no_ref = pd.DataFrame([_make_term_row("NR-1", "CNR", "2026-04-01", "2026-04-20", target=100)])
+    # Day 10 で 48 件 -> 線形予測 96 件 (target*0.95 <= 96 < target)
+    apps_no_ref = pd.DataFrame(_make_daily_apps("CNR", "NR-1", "2026-04-01", [4, 5, 5, 5, 5, 4, 5, 5, 5, 5]))
+    analysis_nr = compute_all_term_forecasts(master_no_ref, apps_no_ref, reference_date="2026-04-10")
+    lvl, _, detail = evaluate_forecast_banner(analysis_nr)
+    assert lvl == "warning"
+    assert "シナリオ幅は算出不可" in detail
+    assert "過去形状レンジ上限" not in detail
+
+    # #4: load_forecast_inputs_snapshot が空 DB・正常 DB で単一スナップショット読取すること
+    empty_db = tmp_path / "snap_empty.db"
+    ref_e, m_e, a_e = load_forecast_inputs_snapshot(empty_db)
+    assert ref_e is None and m_e.empty and a_e.empty
+
+    snap_db = tmp_path / "snap_ok.db"
+    upsert_course_master(master_ra, db_path=snap_db)
+    upsert_applications_daily(apps_ra, db_path=snap_db)
+    ref_ok, m_ok, a_ok = load_forecast_inputs_snapshot(snap_db, reference_date="2026-03-05")
+    assert ref_ok == "2026-03-05"
+    assert len(m_ok) == 3
+    assert a_ok["date"].max() == "2026-03-05"
+    empty_db.unlink()
+    snap_db.unlink()
+
+    # #5: cut_apps_cache 廃止後のバックテストで対象回・未来完了回の未来行改変不変を検証
+    bt_master = pd.DataFrame(
+        [
+            _make_term_row("BT-1", "CB1", "2026-01-01", "2026-01-20", target=200),
+            _make_term_row("BT-2", "CB2", "2026-02-01", "2026-02-20", target=200),
+        ]
+    )
+    apps_bt_base = pd.DataFrame(
+        _make_daily_apps("CB1", "BT-1", "2026-01-01", [10] * 20)
+        + _make_daily_apps("CB2", "BT-2", "2026-02-01", [10] * 20)
+    )
+    apps_bt_mut = pd.DataFrame(
+        _make_daily_apps("CB1", "BT-1", "2026-01-01", [10] * 20)
+        + _make_daily_apps("CB2", "BT-2", "2026-02-01", [10] * 10 + [999] * 10)
+    )
+    rep1 = run_backtest(bt_master, apps_bt_base, reference_date="2026-03-01")
+    rep2 = run_backtest(bt_master, apps_bt_mut, reference_date="2026-03-01")
+    bt2_p1 = [
+        (p.model_name, p.nominal_ratio, p.point_forecast, p.range_low, p.range_high)
+        for p in rep1.point_results
+        if p.eval_axis == EVAL_AXIS_EXPANDING and p.term_id == "BT-2" and p.nominal_ratio <= 0.50
+    ]
+    bt2_p2 = [
+        (p.model_name, p.nominal_ratio, p.point_forecast, p.range_low, p.range_high)
+        for p in rep2.point_results
+        if p.eval_axis == EVAL_AXIS_EXPANDING and p.term_id == "BT-2" and p.nominal_ratio <= 0.50
+    ]
+    assert bt2_p1 == bt2_p2
 
 
 @pytest.mark.slow

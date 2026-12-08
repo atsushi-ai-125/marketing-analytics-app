@@ -50,6 +50,8 @@ from src.analytics.forecast.predictors import (
     compute_all_term_forecasts,
     forecast_single_term,
     index_apps_up_to_date,
+    is_at_least,
+    is_within_range,
 )
 from src.analytics.forecast.report_formatter import (
     backtest_report_to_dict,
@@ -104,5 +106,7 @@ __all__ = [
     "forecast_single_term",
     "format_backtest_markdown",
     "index_apps_up_to_date",
+    "is_at_least",
+    "is_within_range",
     "run_backtest",
 ]
