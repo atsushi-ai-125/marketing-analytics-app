@@ -16,6 +16,13 @@ import pandas as pd
 
 from src.analytics.channel_metrics import DashboardAnalysisResult, analyze_term_dashboard
 from src.analytics.constants import FUNNEL_MIN_BENCHMARK_DENOMINATOR
+from src.analytics.forecast import (
+    BacktestReport,
+    ForecastAnalysisResult,
+    ForecastConfig,
+    compute_all_term_forecasts,
+    run_backtest,
+)
 from src.analytics.funnel import (
     FunnelVolumeContext,
     WorstRollingWindowFact,
@@ -35,6 +42,7 @@ from src.db.repository import (
     load_ads_daily_for_progress,
     load_applications_daily,
     load_applications_daily_for_progress,
+    load_applications_daily_up_to_date,
     load_course_master,
     load_ga4_daily,
     load_ga4_daily_presence_summary,
@@ -549,4 +557,38 @@ def run_term_comparison_analysis(
         reference_date=ref_date,
         curve_model=resolved_curve,
         compare_term_id=str(prev_row["term_id"]) if prev_row is not None else None,
+    )
+
+
+def run_forecast_analysis(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    reference_date: str | None = None,
+    config: ForecastConfig | None = None,
+) -> ForecastAnalysisResult:
+    """O-3（着地予測・フォーキャスト）を軽量 SQL（基準日上限付き申込＋マスタのみ）でヘッドレス実行する。"""
+    ref_date = _resolve_reference_date(db_path, reference_date)
+    master_df = load_course_master(db_path)
+    apps_df = load_applications_daily_up_to_date(db_path, reference_date=ref_date)
+    return compute_all_term_forecasts(
+        master_df=master_df,
+        apps_df=apps_df,
+        reference_date=ref_date,
+        config=config,
+    )
+
+
+def run_forecast_backtest(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    reference_date: str | None = None,
+    config: ForecastConfig | None = None,
+) -> BacktestReport:
+    """O-3 バックテスト（時系列順・LOO・LOCO）をヘッドレス実行する。"""
+    ref_date = _resolve_reference_date(db_path, reference_date)
+    master_df = load_course_master(db_path)
+    apps_df = load_applications_daily_up_to_date(db_path, reference_date=ref_date)
+    return run_backtest(
+        master_df=master_df,
+        apps_df=apps_df,
+        reference_date=ref_date,
+        config=config,
     )

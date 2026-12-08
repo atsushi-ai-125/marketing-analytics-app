@@ -290,3 +290,35 @@ def load_term_ga4_overall_summaries(
     """
     with get_connection(db_path) as conn:
         return pd.read_sql_query(sql, conn, params=params)
+
+
+def load_applications_daily_up_to_date(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    reference_date: str | None = None,
+) -> pd.DataFrame:
+    """着地予測（O-3）向けに基準日上限（date <= reference_date）付きで募集期間内の申込実績のみを取得する。"""
+    init_db(db_path)
+    params: list[object] = []
+    ref_clause = ""
+    if reference_date is not None:
+        ref_clause = "AND a.date <= ?"
+        params.append(str(reference_date))
+
+    # CROSS JOIN で小テーブル course_master を外ループ固定し、idx_applications_daily_term_date のレンジ検索を使う
+    sql = f"""
+        SELECT
+            a.date,
+            a.course_id,
+            a.term_id,
+            a.applications
+        FROM course_master m
+        CROSS JOIN applications_daily a
+        WHERE a.term_id = m.term_id
+          AND a.course_id = m.course_id
+          AND a.date >= m.recruitment_start
+          AND a.date <= m.recruitment_end
+          {ref_clause}
+        ORDER BY a.date ASC, a.term_id ASC
+    """
+    with get_connection(db_path) as conn:
+        return pd.read_sql_query(sql, conn, params=params)

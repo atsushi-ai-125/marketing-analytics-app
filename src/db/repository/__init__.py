@@ -61,6 +61,7 @@ from src.db.repository.master import (
     upsert_course_master_in_conn,
 )
 from src.db.repository.term_queries import (
+    load_applications_daily_up_to_date,
     load_lp_ga4_channels,
     load_lp_ga4_date_bounds,
     load_term_channel_funnel_summaries,
@@ -93,6 +94,7 @@ __all__ = [
     "load_alert_history",
     "load_applications_daily",
     "load_applications_daily_for_progress",
+    "load_applications_daily_up_to_date",
     "load_course_master",
     "load_course_master_in_conn",
     "load_cross_check_sql_snapshot",
