@@ -176,7 +176,7 @@ def _render_section2_trajectory(selected_res: TermForecastResult) -> None:
                 f"対象: {selected_res.course_name} ({selected_res.term_id}) ｜ 基準日: {selected_res.reference_date} ｜ "
                 f"計算式: {model_formula} ｜ {range_note} ｜ 欠損日の 0 補完なし。"
             ),
-            popover_label="❓ 計算式・シナリオ幅の定義",
+            popover_label="❓ 計算式・幅の定義",
             popover_md=(
                 "- **標準予測（M1）**：完了済み過去回の累積シェア中央値 $S(p)$ を用い、基準日実績 $C(t)$ から $C(t) / S(p_t)$ で着地を推定し、残余日次シェア増分 $\\Delta S_d$ で締切まで配分します。\n"
                 "- **シナリオ幅（R-A）**：完了済み各回 $i$ の個別カーブ $S_i(p)$（基準日時点シェア 2% 以上のみ有効）を当てはめた場合の $\\text{min}〜\\text{max}$ です。統計的な信頼区間や将来の保証ではありません。\n"

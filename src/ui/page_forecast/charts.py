@@ -111,8 +111,8 @@ def build_forecast_trajectory_figure(res: TermForecastResult) -> go.Figure:
         yaxis_title="累積申込数（件）",
         yaxis_range=[0, y_upper],
         hovermode="x unified",
-        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5),
-        height=390,
-        margin=dict(t=52, b=72, l=55, r=25),
+        legend=dict(orientation="h", yanchor="top", y=-0.24, xanchor="center", x=0.5),
+        height=410,
+        margin=dict(t=52, b=96, l=55, r=25),
     )
     return fig

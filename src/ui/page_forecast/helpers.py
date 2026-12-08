@@ -72,11 +72,12 @@ def evaluate_forecast_banner(analysis: ForecastAnalysisResult) -> tuple[str, str
     if below:
         top = below[0]
         gap_txt = fmt_signed_int(top.forecast_minus_target)
+        extra = f"ほか {len(below) - 1} 講座" if len(below) > 1 else ""
         return (
             "danger",
-            f"🔴 {top.course_name}（{top.term_id}）ほか {len(below)} 講座が目標未達見込みです（基準日 {analysis.reference_date}）",
+            f"🔴 {top.course_name}（{top.term_id}）{extra}が目標未達見込みです（基準日 {analysis.reference_date}）",
             (
-                f"最優先 `{top.term_id}`：着地見込み {fmt_int(top.point_forecast)} 件【推定値】"
+                f"最優先 {top.term_id}：着地見込み {fmt_int(top.point_forecast)} 件【推定値】"
                 f"（目標差 {gap_txt} 件 / 達成率見込み {fmt_pct(top.forecast_achievement_rate, 1)}）。"
                 "詳細推移・ファネル分析で要因を確認してください。"
             ),
@@ -84,9 +85,10 @@ def evaluate_forecast_banner(analysis: ForecastAnalysisResult) -> tuple[str, str
     if in_range:
         top = in_range[0]
         gap_txt = fmt_signed_int(top.forecast_minus_target)
+        extra = f"ほか {len(in_range) - 1} 講座" if len(in_range) > 1 else ""
         return (
             "warning",
-            f"🟡 {top.course_name}（{top.term_id}）ほか {len(in_range)} 講座がレンジ圏内（要注意）です（基準日 {analysis.reference_date}）",
+            f"🟡 {top.course_name}（{top.term_id}）{extra}がレンジ圏内（要注意）です（基準日 {analysis.reference_date}）",
             (
                 f"標準予測は目標未満（目標差 {gap_txt} 件【推定値】）ですが、過去形状レンジ上限では目標圏内です。"
                 "残期間ペースとチャネル状況を確認してください。"
@@ -171,18 +173,18 @@ def build_active_forecast_table(active_results: tuple[TermForecastResult, ...]) 
             {
                 "到達見込み": format_outlook_badge(r.outlook_status),
                 "講座・募集回": f"{r.course_name} ({r.term_id})",
-                "経過 (残日数)": f"{fmt_pct(r.elapsed_ratio, 1)} (残{r.remaining_days}日)",
+                "経過(残)": f"{fmt_pct(r.elapsed_ratio, 1)} (残{r.remaining_days}日)",
                 "目標": f"{fmt_int(r.target_applications)} 件",
-                "確定実績【実測】": _fmt_actual_cell(r),
-                "着地見込み【推定】": format_forecast_value_cell(r),
-                "シナリオ幅【推定】": format_range_cell(r),
-                "見込み − 目標【推定】": (
+                "確定実績": _fmt_actual_cell(r),
+                "着地見込み": format_forecast_value_cell(r),
+                "シナリオ幅": format_range_cell(r),
+                "目標差": (
                     f"{fmt_signed_int(r.forecast_minus_target)} 件"
                     if r.forecast_minus_target is not None
                     else "—"
                 ),
-                "見込み達成率【推定】": fmt_pct(r.forecast_achievement_rate, 1),
-                "採用モデル": model_txt,
+                "見込み率": fmt_pct(r.forecast_achievement_rate, 1),
+                "モデル": model_txt,
             }
         )
     return pd.DataFrame(rows)
