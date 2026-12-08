@@ -17,6 +17,7 @@ from src.ui.components import (
 from src.ui.page_alerts import render_page_alerts
 from src.ui.page_comparison import render_page_comparison
 from src.ui.page_dashboard import render_page_dashboard
+from src.ui.page_forecast import render_page_forecast
 from src.ui.page_funnel import render_page_funnel
 from src.ui.page_import import render_page_import
 from src.ui.page_master import render_page_master
@@ -26,11 +27,19 @@ PAGE_PROGRESS = "📊 目標進捗一覧"
 PAGE_DASHBOARD = "📈 チャネル別ダッシュボード"
 PAGE_FUNNEL = "🔍 ファネル分析"
 PAGE_COMPARISON = "🔁 前回募集比較"
+PAGE_FORECAST = "🔮 着地予測"
 PAGE_ALERTS = "🔔 アラート・通知"
 PAGE_IMPORT = "📥 データ取り込み"
 PAGE_MASTER = "⚙️ 講座・目標管理"
 
-ANALYSIS_PAGES = [PAGE_PROGRESS, PAGE_DASHBOARD, PAGE_FUNNEL, PAGE_COMPARISON, PAGE_ALERTS]
+ANALYSIS_PAGES = [
+    PAGE_PROGRESS,
+    PAGE_DASHBOARD,
+    PAGE_FUNNEL,
+    PAGE_COMPARISON,
+    PAGE_FORECAST,
+    PAGE_ALERTS,
+]
 MANAGE_PAGES = [PAGE_IMPORT, PAGE_MASTER]
 NAV_PAGES = ANALYSIS_PAGES + MANAGE_PAGES
 
@@ -164,6 +173,12 @@ def main() -> None:
         )
     elif active_page == PAGE_COMPARISON:
         render_page_comparison(
+            on_go_import=lambda: _go_to_page(PAGE_IMPORT),
+            on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
+            on_open_funnel=lambda tid: _go_to_page(PAGE_FUNNEL, term_id=tid),
+        )
+    elif active_page == PAGE_FORECAST:
+        render_page_forecast(
             on_go_import=lambda: _go_to_page(PAGE_IMPORT),
             on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
             on_open_funnel=lambda tid: _go_to_page(PAGE_FUNNEL, term_id=tid),
