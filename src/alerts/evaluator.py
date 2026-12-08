@@ -22,6 +22,7 @@ from src.alerts.models import (
     DELIVERY_STATUS_SENT,
     DELIVERY_STATUS_SKIPPED,
     MODE_DAILY,
+    RULE_PACE_DEVIATION,
     RuleEvaluationCoverage,
     SEVERITY_CRITICAL,
     SEVERITY_WARNING,
@@ -49,6 +50,20 @@ def _days_between(older_date: str, newer_date: str) -> int:
     return (d_new - d_old).days
 
 
+def _resolve_cooldown_days(ev: AlertEvent, config: AlertRulesConfig) -> int:
+    """重要度・ルール種別・締切近接状態に応じたクールダウン日数を返す。"""
+    if ev.severity != SEVERITY_CRITICAL:
+        return int(config.general.cooldown_days_warning)
+    is_near_deadline = False
+    if ev.rule_id == RULE_PACE_DEVIATION:
+        rem = ev.detail.get("remaining_days")
+        if rem is not None and int(rem) <= config.pace.critical_near_deadline_days:
+            is_near_deadline = True
+    return config.general.resolve_critical_cooldown_days(
+        ev.rule_id, is_near_deadline=is_near_deadline
+    )
+
+
 def _apply_mode_and_cooldown(
     events: Iterable[AlertEvent],
     *,
@@ -57,7 +72,7 @@ def _apply_mode_and_cooldown(
     config: AlertRulesConfig,
     latest_notified: dict[str, dict[str, str]],
 ) -> tuple[list[AlertEvent], list[SuppressedAlert], list[AlertEvent], list[str]]:
-    """配信モード（daily/weekly/all）とクールダウン・エスカレーションを適用して振り分ける。"""
+    """配信モード（daily/weekly/all）とルール別クールダウン・エスカレーションを適用して振り分ける。"""
     notifiable: list[AlertEvent] = []
     suppressed: list[SuppressedAlert] = []
     recorded_only: list[AlertEvent] = []
@@ -80,11 +95,7 @@ def _apply_mode_and_cooldown(
                 notifiable.append(ev)
                 continue
 
-            cooldown_days = (
-                config.general.cooldown_days_critical
-                if ev.severity == SEVERITY_CRITICAL
-                else config.general.cooldown_days_warning
-            )
+            cooldown_days = _resolve_cooldown_days(ev, config)
             if cooldown_days > 0 and 0 <= days_diff < cooldown_days:
                 suppressed.append(
                     SuppressedAlert(

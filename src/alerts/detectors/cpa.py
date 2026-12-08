@@ -17,6 +17,8 @@ from src.alerts.models import (
 from src.analytics.channel_metrics.models import DashboardAnalysisResult, safe_div
 from src.analytics.constants import BADGE_AD_ACTUAL, BADGE_CPA_GA4, PAID_CHANNELS
 
+_FLOAT_EPS = 1e-12
+
 
 def _parse_date(val: str) -> date:
     return datetime.strptime(str(val), "%Y-%m-%d").date()
@@ -75,7 +77,7 @@ def _evaluate_cpa_scope(
     if w_days < cpa_cfg.min_active_days:
         return None, False
 
-    # 1. Critical: CV ゼロ浪費
+    # 1. Critical: CV ゼロ浪費（初動期除外の対象外・独立 fingerprint で効率悪化通知と分離）
     if w_submits == 0.0 and w_cost >= cpa_cfg.zero_cv_critical_min_cost_jpy:
         return (
             AlertEvent(
@@ -84,7 +86,7 @@ def _evaluate_cpa_scope(
                 severity=SEVERITY_CRITICAL,
                 term_id=term_id,
                 course_name=course_name,
-                scope_key=scope_key,
+                scope_key=f"{scope_key}:zero_cv",
                 scope_label=scope_label,
                 metric_name="主指標 CPA（CV ゼロ浪費）",
                 metric_badge=BADGE_CPA_GA4,
@@ -113,11 +115,11 @@ def _evaluate_cpa_scope(
         return None, False
 
     judged = False
-    # 2. Critical: 任意設定の上限 CPA 超過
+    # 2. Critical: 任意設定の上限 CPA 超過（初動期除外の対象外・独立 fingerprint・既存広告費下限を維持）
     max_cpa = cpa_cfg.resolve_max_cpa_jpy(term_id)
     if (
         max_cpa is not None
-        and w_cost >= cpa_cfg.critical_min_cost_jpy
+        and w_cost >= cpa_cfg.max_cpa_min_cost_jpy
         and w_submits >= cpa_cfg.critical_min_submits
     ):
         judged = True
@@ -130,7 +132,7 @@ def _evaluate_cpa_scope(
                     severity=SEVERITY_CRITICAL,
                     term_id=term_id,
                     course_name=course_name,
-                    scope_key=scope_key,
+                    scope_key=f"{scope_key}:max_cpa",
                     scope_label=scope_label,
                     metric_name="主指標 CPA（上限超過）",
                     metric_badge=BADGE_CPA_GA4,
@@ -155,27 +157,28 @@ def _evaluate_cpa_scope(
                 True,
             )
 
-    # 直前ベースライン（14 日）
+    # 直前ベースライン（募集開始から初動 N 日間を除外した範囲で最大 14 日）
+    baseline_floor_d = rec_start_d + timedelta(days=cpa_cfg.spike_exclude_initial_days)
     b_end_d = _parse_date(w_start) - timedelta(days=1)
-    if b_end_d < rec_start_d:
+    if b_end_d < baseline_floor_d:
         return None, judged
-    b_start_d = max(rec_start_d, b_end_d - timedelta(days=cpa_cfg.baseline_days - 1))
+    b_start_d = max(baseline_floor_d, b_end_d - timedelta(days=cpa_cfg.baseline_days - 1))
     b_days, b_cost, b_submits, b_cpa = _sum_cpa_window(
         scope_df, _fmt_date(b_start_d), _fmt_date(b_end_d)
     )
 
-    # 3. Critical: 直近 7 日 vs 直前 14 日で +40% 以上悪化
+    # 3. Critical: 直近 7 日 vs 初動除外後ベースラインで +60% 以上悪化（平常規模は比較期間 CV で確認）
     if (
         b_days >= cpa_cfg.baseline_min_active_days
         and b_cpa is not None
         and b_cpa > 0.0
-        and b_submits >= cpa_cfg.critical_min_submits
+        and b_submits >= cpa_cfg.critical_baseline_min_submits
         and w_cost >= cpa_cfg.critical_min_cost_jpy
         and w_submits >= cpa_cfg.critical_min_submits
     ):
         judged = True
         rel_inc = (w_cpa - b_cpa) / b_cpa
-        if rel_inc >= cpa_cfg.critical_relative_increase:
+        if rel_inc + _FLOAT_EPS >= cpa_cfg.critical_relative_increase:
             return (
                 AlertEvent(
                     reference_date=reference_date,
@@ -214,19 +217,19 @@ def _evaluate_cpa_scope(
                 True,
             )
 
-    # 4. Warning: 直近 7 日 vs 直前 14 日 (+20%) または 募集累計ベースライン (+25%)
+    # 4. Warning: 直近 7 日 vs 初動除外後直前 14 日 (+20%) または 初動除外後募集累計 (+25%)
     candidates: list[tuple[float, str, str, float, int, float, float]] = []
     if (
         b_days >= cpa_cfg.baseline_min_active_days
         and b_cpa is not None
         and b_cpa > 0.0
-        and b_submits >= cpa_cfg.warning_min_submits
+        and b_submits >= cpa_cfg.warning_baseline_min_submits
         and w_cost >= cpa_cfg.warning_min_cost_jpy
         and w_submits >= cpa_cfg.warning_min_submits
     ):
         judged = True
         rel_inc = (w_cpa - b_cpa) / b_cpa
-        if rel_inc >= cpa_cfg.warning_relative_increase:
+        if rel_inc + _FLOAT_EPS >= cpa_cfg.warning_relative_increase:
             candidates.append(
                 (
                     rel_inc,
@@ -239,26 +242,26 @@ def _evaluate_cpa_scope(
                 )
             )
 
-    if elapsed_days >= cpa_cfg.sustained_min_elapsed_days and rec_start_d < b_start_d:
+    if elapsed_days >= cpa_cfg.sustained_min_elapsed_days and baseline_floor_d < b_start_d:
         sb_days, sb_cost, sb_submits, sb_cpa = _sum_cpa_window(
-            scope_df, rec_start, _fmt_date(b_end_d)
+            scope_df, _fmt_date(baseline_floor_d), _fmt_date(b_end_d)
         )
         if (
             sb_days >= cpa_cfg.baseline_min_active_days
             and sb_cpa is not None
             and sb_cpa > 0.0
-            and sb_submits >= cpa_cfg.warning_min_submits
+            and sb_submits >= cpa_cfg.warning_baseline_min_submits
             and w_cost >= cpa_cfg.warning_min_cost_jpy
             and w_submits >= cpa_cfg.warning_min_submits
         ):
             judged = True
             rel_inc = (w_cpa - sb_cpa) / sb_cpa
-            if rel_inc >= cpa_cfg.sustained_warning_relative_increase:
+            if rel_inc + _FLOAT_EPS >= cpa_cfg.sustained_warning_relative_increase:
                 candidates.append(
                     (
                         rel_inc,
                         "sustained_cpa_increase",
-                        f"{rec_start}〜{_fmt_date(b_end_d)}",
+                        f"{_fmt_date(baseline_floor_d)}〜{_fmt_date(b_end_d)}",
                         sb_cpa,
                         sb_days,
                         sb_cost,

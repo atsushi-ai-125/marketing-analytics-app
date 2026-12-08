@@ -1,20 +1,31 @@
 # O-1 アラート・通知 ルール設定ファイル
 #
-# 閾値・比較窓・最低母数ガード・クールダウンをコードから外出しし、
+# 閾値・比較窓・最低母数ガード・ルール別クールダウンをコードから外出しし、
 # 業務上および統計上の設定根拠を明示する単一設定ファイル（Python 3.12 標準 tomllib で読込）。
 # 環境変数 MARKETING_APP_ALERT_CONFIG で別ファイルを指定して上書き可能。
+# ※ 各数値は業務上の仮の初期値であり、運用実績に応じて本ファイルのみで調整可能。
 
 [general]
 # デフォルトは評価基準日時点で募集中の講座のみを監視対象とする（募集前・終了済みは除外）
 active_terms_only = true
-# 同一アラート（rule_id + term_id + scope）の再通知抑止日数（評価基準日ベース）
-# - Critical: 1日（同一基準日の重複送信を防ぎつつ、翌基準日も未解消なら再通知）
-# - Warning : 7日（週次サマリー単位で再通知しアラート疲れを防止。ただし Critical 昇格時は即時通知）
-cooldown_days_critical = 1
+# Critical の既定クールダウン日数（ルール別設定が無い場合のフォールバック値）
+cooldown_days_critical = 3
+# Warning のクールダウン日数（週次サマリー単位で再通知しアラート疲れを防止。Critical 昇格時は即時通知）
 cooldown_days_warning = 7
+# 目標ペース遅延（pace_deviation）の締切近接時（pace.critical_near_deadline_days 以内）の短縮クールダウン日数
+pace_near_deadline_cooldown_days = 3
+
+[general.cooldown_days_critical_by_rule]
+# 異常の回復速度に応じたルール別 Critical 再通知間隔（初報および Warning -> Critical 昇格は即時）
+# - cvr_drop      : フォーム障害等の緊急系。未解消なら翌々日に再通知（2日）
+# - cpa_spike     : 入札・クリエイティブ調整の効果反映リードタイムを考慮（5日）
+# - pace_deviation: 1日では解消しない構造的状態異常。連投を防ぎ週1回リマインド（7日・締切近接時は3日）
+cvr_drop = 2
+cpa_spike = 5
+pace_deviation = 7
 
 [cvr]
-# 根拠: Unassigned は分母極小で 0%〜100% のノイズになりやすいため、全体合算 CVR 監視から除外する
+# 根拠: Unassigned は分母極小で 0%〜100% のノイズになりやすいため、CVR 監視から除外する
 exclude_unassigned = true
 # 短期急落・中期低下の直前ベースライン期間（直近窓の前日から遡る日数）
 baseline_days = 14
@@ -25,15 +36,14 @@ sustained_min_elapsed_days = 14
 [cvr.completion_rate]
 # 対象指標: ②申込完了率 (application_submit / form_start)【GA4計測値】
 # Critical 根拠: フォーム障害・計測タグ破損は 7 日待たずに早期検知が必要。
-# 直近 3 日合算で相対 -30% 以上かつ絶対 -5.0pt 以上の低下は、通常の曜日・標本ゆらぎを大きく超える 2〜3σ 相当の異常。
+# 直近 3 日合算で相対 -30% 以上かつ絶対 -5.0pt 以上の低下を即時通知対象とする。
 critical_window_days = 3
 critical_min_active_days = 3
 critical_min_denominator = 30
 critical_relative_drop = 0.30
 critical_absolute_drop_pt = 0.05
 
-# Warning 根拠: 曜日変動を完全に吸収する 7 日合算窓。既存 R-1 / M-2 の注意水準 (-3.0pt) と整合させ、
-# 相対比 (-15%) を併用することで元 CVR 水準が異なる講座間でも過敏・鈍感になりにくくする。
+# Warning 根拠: 曜日変動を吸収する 7 日合算窓。既存 R-1 / M-2 の注意水準 (-3.0pt) と整合。
 warning_window_days = 7
 warning_min_active_days = 5
 warning_min_denominator = 50
@@ -46,8 +56,7 @@ sustained_warning_absolute_drop_pt = 0.03
 
 [cvr.form_start_rate]
 # 対象指標: ①フォーム遷移率 (form_start / sessions)【GA4計測値】
-# 根拠: LP 表示崩れや導線破損・流入質悪化を監視。流入チャネル構成変化で申込完了率より変動しやすいため、
-# 相対下落率の閾値をやや緩めに設定し誤報を抑制する。既存 M-2 ハイライト (-2.0pt) と整合。
+# 根拠: LP 表示崩れや導線破損・流入質悪化を監視。既存 M-2 ハイライト (-2.0pt) と整合。
 critical_window_days = 3
 critical_min_active_days = 3
 critical_min_denominator = 200
@@ -63,13 +72,35 @@ warning_absolute_drop_pt = 0.02
 sustained_warning_relative_drop = 0.20
 sustained_warning_absolute_drop_pt = 0.02
 
+[cvr.channel_completion_rate]
+# チャネル別（Unassigned 除外）の短期急落監視（Warning）。
+# 根拠: 全体合算では大規模チャネルに希釈される局所異常を捕捉する。
+# 全体アラートと同時成立した場合は全体の 1 件へ集約し、該当チャネルを内訳へ保持する。
+enabled = true
+window_days = 3
+min_active_days = 2
+min_denominator = 30
+baseline_min_denominator = 50
+relative_drop = 0.35
+absolute_drop_pt = 0.05
+
+[cvr.channel_form_start_rate]
+# チャネル別（Unassigned 除外）の ①フォーム遷移率 短期急落監視（Warning）。
+# 根拠: SNS 拡散等の低関心層流入急増や特定経路の導線不具合を 3 日合算（ボリューム加重）で捕捉する。
+enabled = true
+window_days = 3
+min_active_days = 2
+min_denominator = 150
+baseline_min_denominator = 200
+relative_drop = 0.45
+absolute_drop_pt = 0.03
+
 [pace]
 # 対象指標: 進捗ペース指数 R = 現在達成率 / S(p)【参考基準：過去実績カーブ】
-# 初期ガード根拠: 募集開始直後は数件の増減で R が乱高下するため、経過 7 日未満かつ経過割合 15% 未満は除外。
+# 初期ガード根拠: 募集開始直後は数件の増減で R が乱高下するため、経過 7 日未満または経過割合 15% 未満は除外。
 min_elapsed_days = 7
 min_elapsed_ratio = 0.15
-# Critical 根拠: M-3 の「遅れ (R < 0.90)」全件を即時通知すると中盤の施策タイミング差で通知過多になりやすい。
-# 基準比 -20% 超の深刻な遅れ (R < 0.80)、または挽回余地の狭い締切 14 日以内の遅れ (R < 0.90) に限定する。
+# Critical 根拠: 基準比 -20% 超の深刻な遅れ (R < 0.80)、または挽回余地の狭い締切 14 日以内の遅れ (R < 0.90)。
 critical_pace_index = 0.80
 critical_near_deadline_days = 14
 critical_near_deadline_pace_index = 0.90
@@ -83,21 +114,30 @@ window_days = 7
 min_active_days = 5
 baseline_days = 14
 baseline_min_active_days = 7
+# 初動バイアス除外: 募集開始直後（U字立ち上がりの高熱量・低CPA期）を比較ベースラインから直接除外する日数。
+# 除外後の比較期間で有効日数・比較期間CV件数がそろった時点で自己時系列 CPA 比較を開始する。
+# ※ CV ゼロ浪費・予算超過・設定上限 CPA 超過は初動期でも既存条件で即時評価する。
+spike_exclude_initial_days = 7
 sustained_min_elapsed_days = 14
 
-# Critical 根拠: 通常のオークション変動 (±15〜20%) を大きく超える効率破綻 (+40%)、
-# 一定額以上の配信で CV 0 件の浪費、または予算上限超過 (>100%) を即時通知対象とする。
-critical_relative_increase = 0.40
-critical_min_cost_jpy = 30000
+# Critical（短期 CPA 急騰）根拠: 平常規模を比較期間の GA4 本申込件数（30件≒週15件）で確認し、
+# 直近側下限は 5 件に据え置くことで「通常25件→直近8件」のような本物の急落取りこぼしを防ぐ。
+# 上昇率 +60%・直近広告費 5 万円は業務上の仮初期値（短期急騰のみ適用）。
+critical_relative_increase = 0.60
+critical_min_cost_jpy = 50000
 critical_min_submits = 5
+critical_baseline_min_submits = 30
+
+# 別種の重大事象（独立 fingerprint で先行する効率悪化クールダウンに抑止されない）
 zero_cv_critical_min_cost_jpy = 30000
+max_cpa_min_cost_jpy = 30000
 budget_overrun_critical_ratio = 1.00
 
-# Warning 根拠: 既存 M-2 ハイライト (+20% 悪化) と整合。
-# 予算消化先行（消化率 − 目標達成率 >= +20pt）および募集累計比悪化 (+25%) で継続的高止まりも捕捉する。
+# Warning 根拠: 既存 M-2 ハイライト (+20% 悪化) と整合しつつ、比較期間最低 CV (15件) で極小ノイズを抑制。
 warning_relative_increase = 0.20
 warning_min_cost_jpy = 15000
 warning_min_submits = 5
+warning_baseline_min_submits = 15
 sustained_warning_relative_increase = 0.25
 budget_ahead_warning_gap_pt = 0.20
 budget_ahead_min_elapsed_days = 7

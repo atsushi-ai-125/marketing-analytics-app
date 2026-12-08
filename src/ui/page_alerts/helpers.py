@@ -134,6 +134,29 @@ def build_rules_summary_df(cfg: AlertRulesConfig) -> pd.DataFrame:
             ),
         },
         {
+            "ルール": "チャネル別 CVR 急落（GA4）",
+            "Critical（即時）": "—（全体障害と分離し Warning のみ）",
+            "Warning（週次・注意）": (
+                (
+                    f"申込完了率（直近{cfg.cvr.channel_completion_rate.window_days}日）："
+                    f"相対 -{cfg.cvr.channel_completion_rate.relative_drop * 100:.0f}% かつ "
+                    f"-{cfg.cvr.channel_completion_rate.absolute_drop_pt * 100:.1f}pt"
+                    f"（母数>={cfg.cvr.channel_completion_rate.min_denominator}/基準>={cfg.cvr.channel_completion_rate.baseline_min_denominator}）"
+                    if cfg.cvr.channel_completion_rate.enabled
+                    else "申込完了率：無効"
+                )
+                + " ／ "
+                + (
+                    f"フォーム遷移率（直近{cfg.cvr.channel_form_start_rate.window_days}日）："
+                    f"相対 -{cfg.cvr.channel_form_start_rate.relative_drop * 100:.0f}% かつ "
+                    f"-{cfg.cvr.channel_form_start_rate.absolute_drop_pt * 100:.1f}pt"
+                    f"（母数>={cfg.cvr.channel_form_start_rate.min_denominator}/基準>={cfg.cvr.channel_form_start_rate.baseline_min_denominator}）"
+                    if cfg.cvr.channel_form_start_rate.enabled
+                    else "フォーム遷移率：無効"
+                )
+            ),
+        },
+        {
             "ルール": "目標ペース乖離（参考カーブ）",
             "Critical（即時）": (
                 f"R < {cfg.pace.critical_pace_index:.2f}、または 残{cfg.pace.critical_near_deadline_days}日以内かつ "
@@ -145,14 +168,15 @@ def build_rules_summary_df(cfg: AlertRulesConfig) -> pd.DataFrame:
         {
             "ルール": "CPA 高騰・予算超過（広告費÷GA4）",
             "Critical（即時）": (
-                f"直近{cfg.cpa.window_days}日 vs 前{cfg.cpa.baseline_days}日：+{cfg.cpa.critical_relative_increase * 100:.0f}%以上"
-                f"（広告費>=¥{cfg.cpa.critical_min_cost_jpy:,}・申込>={cfg.cpa.critical_min_submits}）、"
+                f"直近{cfg.cpa.window_days}日 vs 初動{cfg.cpa.spike_exclude_initial_days}日除外後の前{cfg.cpa.baseline_days}日："
+                f"+{cfg.cpa.critical_relative_increase * 100:.0f}%以上"
+                f"（広告費>=¥{cfg.cpa.critical_min_cost_jpy:,}・直近申込>={cfg.cpa.critical_min_submits}・基準申込>={cfg.cpa.critical_baseline_min_submits}）、"
                 f"CV 0浪費（>=¥{cfg.cpa.zero_cv_critical_min_cost_jpy:,}）、"
                 f"予算超過（>{cfg.cpa.budget_overrun_critical_ratio * 100:.0f}%）"
             ),
             "Warning（週次・注意）": (
                 f"直前比 +{cfg.cpa.warning_relative_increase * 100:.0f}% / 募集累計比 "
-                f"+{cfg.cpa.sustained_warning_relative_increase * 100:.0f}%、"
+                f"+{cfg.cpa.sustained_warning_relative_increase * 100:.0f}%（基準申込>={cfg.cpa.warning_baseline_min_submits}）、"
                 f"予算消化先行（+{cfg.cpa.budget_ahead_warning_gap_pt * 100:.0f}pt 以上）"
             ),
         },

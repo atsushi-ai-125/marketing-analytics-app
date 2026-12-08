@@ -11,6 +11,7 @@ from src.alerts.models import (
     AlertRulesConfig,
     CpaAlertConfig,
     CvrAlertConfig,
+    CvrChannelRuleConfig,
     CvrMetricRuleConfig,
     GeneralAlertConfig,
     PaceAlertConfig,
@@ -20,11 +21,26 @@ ALERT_CONFIG_ENV_VAR = "MARKETING_APP_ALERT_CONFIG"
 DEFAULT_ALERT_CONFIG_PATH = Path("config/alert_rules.toml")
 
 
+def _require_bool(data: dict[str, Any], key: str, default: bool) -> bool:
+    if key not in data:
+        return default
+    raw = data[key]
+    if not isinstance(raw, bool):
+        raise ValueError(f"設定項目 '{key}' は真偽値（true / false）である必要があります（現在値: {raw!r}）。")
+    return raw
+
+
 def _require_positive_int(data: dict[str, Any], key: str, default: int, *, min_value: int = 1) -> int:
-    val = int(data.get(key, default))
-    if val < min_value:
-        raise ValueError(f"設定項目 '{key}' は {min_value} 以上の整数である必要があります（現在値: {val}）。")
-    return val
+    if key not in data:
+        return default
+    raw = data[key]
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(
+            f"設定項目 '{key}' は {min_value} 以上の整数である必要があります（現在値: {raw!r}）。"
+        )
+    if raw < min_value:
+        raise ValueError(f"設定項目 '{key}' は {min_value} 以上の整数である必要があります（現在値: {raw}）。")
+    return raw
 
 
 def _require_ratio(
@@ -35,7 +51,12 @@ def _require_ratio(
     min_value: float = 0.0,
     max_value: float | None = 1.0,
 ) -> float:
-    val = float(data.get(key, default))
+    if key not in data:
+        return default
+    raw = data[key]
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"設定項目 '{key}' は数値である必要があります（現在値: {raw!r}）。")
+    val = float(raw)
     if val < min_value or (max_value is not None and val > max_value):
         upper_txt = f"以下 {max_value}" if max_value is not None else ""
         raise ValueError(
@@ -102,18 +123,73 @@ def _parse_cvr_metric_rule(
     )
 
 
+def _parse_cvr_channel_rule(
+    section: dict[str, Any],
+    defaults: CvrChannelRuleConfig,
+) -> CvrChannelRuleConfig:
+    win = _require_positive_int(section, "window_days", defaults.window_days)
+    min_days = _require_positive_int(section, "min_active_days", defaults.min_active_days)
+    if min_days > win:
+        raise ValueError("channel min_active_days は window_days 以下である必要があります。")
+    return CvrChannelRuleConfig(
+        enabled=_require_bool(section, "enabled", defaults.enabled),
+        window_days=win,
+        min_active_days=min_days,
+        min_denominator=_require_positive_int(section, "min_denominator", defaults.min_denominator),
+        baseline_min_denominator=_require_positive_int(
+            section, "baseline_min_denominator", defaults.baseline_min_denominator
+        ),
+        relative_drop=_require_ratio(
+            section, "relative_drop", defaults.relative_drop, min_value=0.01, max_value=1.0
+        ),
+        absolute_drop_pt=_require_ratio(
+            section, "absolute_drop_pt", defaults.absolute_drop_pt, min_value=0.0, max_value=1.0
+        ),
+    )
+
+
 def _build_config_from_dict(raw: dict[str, Any], source_path: str) -> AlertRulesConfig:
     default_cfg = AlertRulesConfig()
 
     gen_raw = dict(raw.get("general", {}))
+    has_global_crit = "cooldown_days_critical" in gen_raw
+    by_rule_raw = dict(gen_raw.get("cooldown_days_critical_by_rule", {}))
+    # 全体 cooldown_days_critical が明示されている場合はそれを未指定ルールへ継承し、
+    # 個別指定されたルールだけを上書きする（旧形式 TOML との後方互換を維持）。
+    by_rule: dict[str, int] = (
+        {} if has_global_crit else dict(default_cfg.general.cooldown_days_critical_by_rule)
+    )
+    for r_id, days_val in by_rule_raw.items():
+        if isinstance(days_val, bool) or not isinstance(days_val, int) or days_val < 0:
+            raise ValueError(
+                f"general.cooldown_days_critical_by_rule.{r_id} は 0 以上の整数である必要があります（現在値: {days_val!r}）。"
+            )
+        by_rule[str(r_id)] = days_val
+
+    resolved_global_crit = _require_positive_int(
+        gen_raw, "cooldown_days_critical", default_cfg.general.cooldown_days_critical, min_value=0
+    )
+    default_near_cd = (
+        resolved_global_crit
+        if has_global_crit and "pace_near_deadline_cooldown_days" not in gen_raw
+        else default_cfg.general.pace_near_deadline_cooldown_days
+    )
+
     general = GeneralAlertConfig(
-        active_terms_only=bool(gen_raw.get("active_terms_only", default_cfg.general.active_terms_only)),
-        cooldown_days_critical=_require_positive_int(
-            gen_raw, "cooldown_days_critical", default_cfg.general.cooldown_days_critical, min_value=0
+        active_terms_only=_require_bool(
+            gen_raw, "active_terms_only", default_cfg.general.active_terms_only
         ),
+        cooldown_days_critical=resolved_global_crit,
         cooldown_days_warning=_require_positive_int(
             gen_raw, "cooldown_days_warning", default_cfg.general.cooldown_days_warning, min_value=0
         ),
+        pace_near_deadline_cooldown_days=_require_positive_int(
+            gen_raw,
+            "pace_near_deadline_cooldown_days",
+            default_near_cd,
+            min_value=0,
+        ),
+        cooldown_days_critical_by_rule=by_rule,
     )
 
     cvr_raw = dict(raw.get("cvr", {}))
@@ -126,7 +202,9 @@ def _build_config_from_dict(raw: dict[str, Any], source_path: str) -> AlertRules
     if cvr_baseline_min > cvr_baseline_days:
         raise ValueError("cvr.baseline_min_active_days は cvr.baseline_days 以下である必要があります。")
     cvr = CvrAlertConfig(
-        exclude_unassigned=bool(cvr_raw.get("exclude_unassigned", default_cfg.cvr.exclude_unassigned)),
+        exclude_unassigned=_require_bool(
+            cvr_raw, "exclude_unassigned", default_cfg.cvr.exclude_unassigned
+        ),
         baseline_days=cvr_baseline_days,
         baseline_min_active_days=cvr_baseline_min,
         sustained_min_elapsed_days=_require_positive_int(
@@ -137,6 +215,14 @@ def _build_config_from_dict(raw: dict[str, Any], source_path: str) -> AlertRules
         ),
         form_start_rate=_parse_cvr_metric_rule(
             dict(cvr_raw.get("form_start_rate", {})), default_cfg.cvr.form_start_rate
+        ),
+        channel_completion_rate=_parse_cvr_channel_rule(
+            dict(cvr_raw.get("channel_completion_rate", {})),
+            default_cfg.cvr.channel_completion_rate,
+        ),
+        channel_form_start_rate=_parse_cvr_channel_rule(
+            dict(cvr_raw.get("channel_form_start_rate", {})),
+            default_cfg.cvr.channel_form_start_rate,
         ),
     )
 
@@ -181,17 +267,21 @@ def _build_config_from_dict(raw: dict[str, Any], source_path: str) -> AlertRules
     by_term_raw = dict(cpa_raw.get("max_cpa_jpy_by_term", {}))
     by_term: dict[str, int] = {}
     for tid, limit_val in by_term_raw.items():
-        iv = int(limit_val)
-        if iv < 0:
-            raise ValueError(f"cpa.max_cpa_jpy_by_term.{tid} は 0 以上である必要があります。")
-        if iv > 0:
-            by_term[str(tid)] = iv
+        if isinstance(limit_val, bool) or not isinstance(limit_val, int) or limit_val < 0:
+            raise ValueError(
+                f"cpa.max_cpa_jpy_by_term.{tid} は 0 以上の整数である必要があります（現在値: {limit_val!r}）。"
+            )
+        if limit_val > 0:
+            by_term[str(tid)] = limit_val
 
     cpa = CpaAlertConfig(
         window_days=cpa_win,
         min_active_days=cpa_min,
         baseline_days=cpa_base,
         baseline_min_active_days=cpa_base_min,
+        spike_exclude_initial_days=_require_positive_int(
+            cpa_raw, "spike_exclude_initial_days", default_cfg.cpa.spike_exclude_initial_days, min_value=0
+        ),
         sustained_min_elapsed_days=_require_positive_int(
             cpa_raw, "sustained_min_elapsed_days", default_cfg.cpa.sustained_min_elapsed_days
         ),
@@ -208,8 +298,17 @@ def _build_config_from_dict(raw: dict[str, Any], source_path: str) -> AlertRules
         critical_min_submits=_require_positive_int(
             cpa_raw, "critical_min_submits", default_cfg.cpa.critical_min_submits, min_value=1
         ),
+        critical_baseline_min_submits=_require_positive_int(
+            cpa_raw,
+            "critical_baseline_min_submits",
+            default_cfg.cpa.critical_baseline_min_submits,
+            min_value=1,
+        ),
         zero_cv_critical_min_cost_jpy=_require_positive_int(
             cpa_raw, "zero_cv_critical_min_cost_jpy", default_cfg.cpa.zero_cv_critical_min_cost_jpy, min_value=1
+        ),
+        max_cpa_min_cost_jpy=_require_positive_int(
+            cpa_raw, "max_cpa_min_cost_jpy", default_cfg.cpa.max_cpa_min_cost_jpy, min_value=0
         ),
         budget_overrun_critical_ratio=_require_ratio(
             cpa_raw,
@@ -230,6 +329,12 @@ def _build_config_from_dict(raw: dict[str, Any], source_path: str) -> AlertRules
         ),
         warning_min_submits=_require_positive_int(
             cpa_raw, "warning_min_submits", default_cfg.cpa.warning_min_submits, min_value=1
+        ),
+        warning_baseline_min_submits=_require_positive_int(
+            cpa_raw,
+            "warning_baseline_min_submits",
+            default_cfg.cpa.warning_baseline_min_submits,
+            min_value=1,
         ),
         sustained_warning_relative_increase=_require_ratio(
             cpa_raw,

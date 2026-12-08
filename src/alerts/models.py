@@ -59,8 +59,29 @@ TARGET_PAGE_COMPARISON = "comparison"
 @dataclass(frozen=True)
 class GeneralAlertConfig:
     active_terms_only: bool = True
-    cooldown_days_critical: int = 1
+    cooldown_days_critical: int = 3
     cooldown_days_warning: int = 7
+    pace_near_deadline_cooldown_days: int = 3
+    cooldown_days_critical_by_rule: dict[str, int] = field(
+        default_factory=lambda: {
+            RULE_CVR_DROP: 2,
+            RULE_CPA_SPIKE: 5,
+            RULE_PACE_DEVIATION: 7,
+        }
+    )
+
+    def resolve_critical_cooldown_days(
+        self,
+        rule_id: str,
+        *,
+        is_near_deadline: bool = False,
+    ) -> int:
+        """ルール種別・締切近接状態に応じた Critical クールダウン日数を返す。"""
+        if rule_id == RULE_PACE_DEVIATION and is_near_deadline:
+            return int(self.pace_near_deadline_cooldown_days)
+        if rule_id in self.cooldown_days_critical_by_rule:
+            return int(self.cooldown_days_critical_by_rule[rule_id])
+        return int(self.cooldown_days_critical)
 
 
 @dataclass(frozen=True)
@@ -77,6 +98,17 @@ class CvrMetricRuleConfig:
     warning_absolute_drop_pt: float
     sustained_warning_relative_drop: float
     sustained_warning_absolute_drop_pt: float
+
+
+@dataclass(frozen=True)
+class CvrChannelRuleConfig:
+    enabled: bool = True
+    window_days: int = 3
+    min_active_days: int = 2
+    min_denominator: int = 30
+    baseline_min_denominator: int = 50
+    relative_drop: float = 0.35
+    absolute_drop_pt: float = 0.05
 
 
 @dataclass(frozen=True)
@@ -117,6 +149,28 @@ class CvrAlertConfig:
             sustained_warning_absolute_drop_pt=0.02,
         )
     )
+    channel_completion_rate: CvrChannelRuleConfig = field(
+        default_factory=lambda: CvrChannelRuleConfig(
+            enabled=True,
+            window_days=3,
+            min_active_days=2,
+            min_denominator=30,
+            baseline_min_denominator=50,
+            relative_drop=0.35,
+            absolute_drop_pt=0.05,
+        )
+    )
+    channel_form_start_rate: CvrChannelRuleConfig = field(
+        default_factory=lambda: CvrChannelRuleConfig(
+            enabled=True,
+            window_days=3,
+            min_active_days=2,
+            min_denominator=150,
+            baseline_min_denominator=200,
+            relative_drop=0.45,
+            absolute_drop_pt=0.03,
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -135,15 +189,19 @@ class CpaAlertConfig:
     min_active_days: int = 5
     baseline_days: int = 14
     baseline_min_active_days: int = 7
+    spike_exclude_initial_days: int = 7
     sustained_min_elapsed_days: int = 14
-    critical_relative_increase: float = 0.40
-    critical_min_cost_jpy: int = 30000
+    critical_relative_increase: float = 0.60
+    critical_min_cost_jpy: int = 50000
     critical_min_submits: int = 5
+    critical_baseline_min_submits: int = 30
     zero_cv_critical_min_cost_jpy: int = 30000
+    max_cpa_min_cost_jpy: int = 30000
     budget_overrun_critical_ratio: float = 1.00
     warning_relative_increase: float = 0.20
     warning_min_cost_jpy: int = 15000
     warning_min_submits: int = 5
+    warning_baseline_min_submits: int = 15
     sustained_warning_relative_increase: float = 0.25
     budget_ahead_warning_gap_pt: float = 0.20
     budget_ahead_min_elapsed_days: int = 7

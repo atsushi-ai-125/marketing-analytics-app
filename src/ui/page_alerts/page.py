@@ -163,10 +163,14 @@ def _render_active_events_section(
                     st.markdown(f"- {reason}")
 
         rules_df = build_rules_summary_df(cfg)
+        by_rule = cfg.general.cooldown_days_critical_by_rule
         rules_md = (
             f"設定元: `{cfg.source_path}`  \n"
-            f"クールダウン: Critical `{cfg.general.cooldown_days_critical}日` / "
-            f"Warning `{cfg.general.cooldown_days_warning}日`（Warning→Critical 昇格時は即時通知）\n\n"
+            f"Critical クールダウン（ルール別）: CVR `{by_rule.get('cvr_drop', cfg.general.cooldown_days_critical)}日` / "
+            f"CPA `{by_rule.get('cpa_spike', cfg.general.cooldown_days_critical)}日` / "
+            f"目標ペース `{by_rule.get('pace_deviation', cfg.general.cooldown_days_critical)}日`"
+            f"（締切 {cfg.pace.critical_near_deadline_days}日以内は `{cfg.general.pace_near_deadline_cooldown_days}日`）  \n"
+            f"Warning クールダウン: `{cfg.general.cooldown_days_warning}日`（Warning→Critical 昇格および別種 CPA 重大事象の初報は即時通知）\n\n"
             "※ 広告欠損日・GA4 欠損日は 0 補完せず両側除外し、母数・有効日数不足の窓は誤報防止のためスキップします。"
         )
         with st.expander("⚙️ 適用中の判定ルール・閾値一覧（config/alert_rules.toml）", expanded=False):

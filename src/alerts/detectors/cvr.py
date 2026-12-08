@@ -6,6 +6,10 @@ from datetime import date, datetime, timedelta
 
 import pandas as pd
 
+from src.alerts.detectors.cvr_channel import (
+    attach_affected_channels_to_overall_event,
+    detect_channel_cvr_drops,
+)
 from src.alerts.models import (
     AlertEvent,
     CvrAlertConfig,
@@ -17,6 +21,8 @@ from src.alerts.models import (
 )
 from src.analytics.channel_metrics.models import DashboardAnalysisResult, safe_div
 from src.analytics.constants import BADGE_GA4
+
+_FLOAT_EPS = 1e-12
 
 
 def _parse_date(val: str) -> date:
@@ -90,7 +96,10 @@ def _check_critical_cvr_drop(
 
     abs_drop = cb_rate - c_rate
     rel_drop = abs_drop / cb_rate
-    if rel_drop < rule_cfg.critical_relative_drop or abs_drop < rule_cfg.critical_absolute_drop_pt:
+    if (
+        rel_drop + _FLOAT_EPS < rule_cfg.critical_relative_drop
+        or abs_drop + _FLOAT_EPS < rule_cfg.critical_absolute_drop_pt
+    ):
         return None, True
 
     return (
@@ -181,7 +190,10 @@ def _check_warning_cvr_drop(
         judged = True
         abs_drop = rb_rate - w_rate
         rel_drop = abs_drop / rb_rate
-        if rel_drop >= rule_cfg.warning_relative_drop and abs_drop >= rule_cfg.warning_absolute_drop_pt:
+        if (
+            rel_drop + _FLOAT_EPS >= rule_cfg.warning_relative_drop
+            and abs_drop + _FLOAT_EPS >= rule_cfg.warning_absolute_drop_pt
+        ):
             candidates.append(
                 (
                     rel_drop,
@@ -210,8 +222,8 @@ def _check_warning_cvr_drop(
             abs_drop = sb_rate - w_rate
             rel_drop = abs_drop / sb_rate
             if (
-                rel_drop >= rule_cfg.sustained_warning_relative_drop
-                and abs_drop >= rule_cfg.sustained_warning_absolute_drop_pt
+                rel_drop + _FLOAT_EPS >= rule_cfg.sustained_warning_relative_drop
+                and abs_drop + _FLOAT_EPS >= rule_cfg.sustained_warning_absolute_drop_pt
             ):
                 candidates.append(
                     (
@@ -324,6 +336,7 @@ def detect_cvr_alerts_with_coverage(
             "form_start",
             "フォーム遷移数",
             cvr_cfg.completion_rate,
+            cvr_cfg.channel_completion_rate,
         ),
         (
             "form_start_rate",
@@ -332,9 +345,26 @@ def detect_cvr_alerts_with_coverage(
             "sessions",
             "セッション数",
             cvr_cfg.form_start_rate,
+            cvr_cfg.channel_form_start_rate,
         ),
     )
-    for m_key, m_name, num_col, den_col, den_label, rule_cfg in metric_specs:
+    for m_key, m_name, num_col, den_col, den_label, rule_cfg, ch_rule_cfg in metric_specs:
+        ch_events, ch_judged = detect_channel_cvr_drops(
+            valid,
+            term_id=term_id,
+            course_name=res.overall.course_name,
+            rec_start_d=rec_start_d,
+            ref_d=ref_d,
+            reference_date=reference_date,
+            metric_key=m_key,
+            metric_name=m_name,
+            num_col=num_col,
+            den_col=den_col,
+            den_label=den_label,
+            ch_rule_cfg=ch_rule_cfg,
+            cvr_cfg=cvr_cfg,
+        )
+
         crit, crit_judged = _check_critical_cvr_drop(
             daily,
             term_id=term_id,
@@ -352,7 +382,7 @@ def detect_cvr_alerts_with_coverage(
             cvr_cfg=cvr_cfg,
         )
         if crit is not None:
-            events.append(crit)
+            events.append(attach_affected_channels_to_overall_event(crit, ch_events))
             judged_count += 1
             continue
 
@@ -374,9 +404,12 @@ def detect_cvr_alerts_with_coverage(
             cvr_cfg=cvr_cfg,
         )
         if warn is not None:
-            events.append(warn)
+            events.append(attach_affected_channels_to_overall_event(warn, ch_events))
             judged_count += 1
-        elif crit_judged or warn_judged:
+        elif ch_events:
+            events.extend(ch_events)
+            judged_count += 1
+        elif crit_judged or warn_judged or ch_judged:
             judged_count += 1
         else:
             skipped_reasons.append(f"{term_id} {m_name}: 有効日数または{den_label}母数不足のため判定保留")

@@ -50,7 +50,7 @@ from src.alerts.notifier import (
     SlackWebhookNotifier,
     validate_slack_webhook_url,
 )
-from src.ui.page_alerts.helpers import evaluate_alert_banner
+from src.ui.page_alerts.helpers import build_rules_summary_df, evaluate_alert_banner
 from src.db.repository import (
     count_unacknowledged_alerts,
     load_alert_history,
@@ -357,13 +357,13 @@ def test_pace_deviation_boundaries_and_guards(tmp_path: Path) -> None:
 # パターン 4: CPA 高騰・広告欠損日両側除外・CVゼロ浪費・予算超過/先行・上限CPA
 # ---------------------------------------------------------------------------
 def test_cpa_spike_missing_ad_day_zero_cv_and_budget(tmp_path: Path) -> None:
-    # 4a. CPA 急騰 (+50% -> Critical) かつ 広告欠損日1日混在でも 0 補完せず正確に評価
+    # 4a. CPA 急騰 (+65% -> Critical) かつ 広告欠損日1日混在でも 0 補完せず正確に評価
     db_cpa = tmp_path / "cpa_spike.db"
     master, ga4, ads, apps = _make_baseline_term_data(
         term_id="CPA-SPIKE", start_date="2026-01-01", elapsed_days=25,
         daily_ad_cost=10_000, daily_submit=16, paid_submit_ratio=0.5, ad_budget_jpy=600_000,
     )
-    # 直近7日のうち1日を広告欠損日（行なし）にし、残り6日で広告費 15,000円/日（CPA 1250 -> 1875: +50%）
+    # 直近7日のうち1日を広告欠損日（行なし）にし、残り6日で広告費 16,500円/日（CPA 1250 -> 2062.5: +65%、6日合計 99,000円 >= 50,000円）
     recent_7 = _date_seq("2026-01-19", 7)
     missing_day = "2026-01-22"
     ads_filtered = []
@@ -371,7 +371,7 @@ def test_cpa_spike_missing_ad_day_zero_cv_and_budget(tmp_path: Path) -> None:
         if row["date"] == missing_day:
             continue
         if row["date"] in recent_7:
-            row["cost_jpy"] = 15_000
+            row["cost_jpy"] = 16_500
         ads_filtered.append(row)
     _seed_synthetic_db(db_cpa, master_rows=[master], ga4_rows=ga4, ads_rows=ads_filtered, app_rows=apps)
 
@@ -379,13 +379,13 @@ def test_cpa_spike_missing_ad_day_zero_cv_and_budget(tmp_path: Path) -> None:
     cpa_ev = [e for e in events if e.rule_id == RULE_CPA_SPIKE and e.scope_key == "Paid Search"]
     assert len(cpa_ev) == 1
     assert cpa_ev[0].severity == SEVERITY_CRITICAL
-    # 欠損日1日が両側除外されているため、有効日数は 6 日（7 日ではない）かつ広告費は 90,000 円・申込は 48 件
+    # 欠損日1日が両側除外されているため、有効日数は 6 日（7 日ではない）かつ広告費は 99,000 円・申込は 48 件
     assert cpa_ev[0].detail["recent_active_days"] == 6
-    assert cpa_ev[0].detail["recent_cost_jpy"] == 90_000
+    assert cpa_ev[0].detail["recent_cost_jpy"] == 99_000
     assert cpa_ev[0].detail["recent_submits"] == 48
-    assert pytest.approx(cpa_ev[0].current_value, rel=1e-3) == 1875.0
+    assert pytest.approx(cpa_ev[0].current_value, rel=1e-3) == 2062.5
 
-    # 4b. CV ゼロ浪費（広告費 70,000 円 & GA4 本申込 0 件）＆ 予算超過（120%）=> 両方 Critical
+    # 4b. CV ゼロ浪費（広告費 70,000 円 & GA4 本申込 0 件：独立 scope Paid Search:zero_cv）＆ 予算超過（125%）=> 両方 Critical
     db_zero = tmp_path / "cpa_zero.db"
     m_z, g_z, a_z, p_z = _make_baseline_term_data(
         term_id="CPA-ZERO", start_date="2026-01-01", elapsed_days=25,
@@ -398,8 +398,8 @@ def test_cpa_spike_missing_ad_day_zero_cv_and_budget(tmp_path: Path) -> None:
 
     _, _, events_z, _ = evaluate_alerts_for_db(db_zero, reference_date="2026-01-25")
     by_scope = {e.scope_key: e for e in events_z if e.rule_id == RULE_CPA_SPIKE}
-    assert by_scope["Paid Search"].severity == SEVERITY_CRITICAL
-    assert by_scope["Paid Search"].detail["trigger"] == "zero_cv_spend"
+    assert by_scope["Paid Search:zero_cv"].severity == SEVERITY_CRITICAL
+    assert by_scope["Paid Search:zero_cv"].detail["trigger"] == "zero_cv_spend"
     assert by_scope["budget"].severity == SEVERITY_CRITICAL
     assert by_scope["budget"].detail["trigger"] == "budget_overrun"
 
@@ -568,18 +568,19 @@ def test_notifier_security_mock_http_toml_cli_and_no_streamlit_import(tmp_path: 
         sent_body = json.loads(sent_req.data.decode("utf-8"))
         assert "blocks" in sent_body
 
-    # HTTP 500 失敗時もクラッシュせず failed として安全記録・秘密トークン非露出
+    # HTTP 500 失敗時もクラッシュせず failed として安全記録・秘密トークン非露出（別 DB でクールダウン非干渉検証）
+    db_fail_http = tmp_path / "cli_and_slack_fail.db"
+    _seed_synthetic_db(db_fail_http, master_rows=[m], ga4_rows=g, ads_rows=a, app_rows=p)
     http_err = urllib_error.HTTPError(valid_url, 500, "Server Error", hdrs=None, fp=io.BytesIO(b"err"))
     with mock.patch("urllib.request.urlopen", side_effect=http_err):
         res_fail = evaluate_and_notify(
-            db_path,
-            reference_date="2026-01-26",  # 翌日扱いだがデータ最終日25でもテスト用に直接渡す
+            db_fail_http,
+            reference_date="2026-01-25",
             mode=MODE_DAILY,
             dry_run=False,
             config_path=custom_toml,
             notifier=slack_notifier,
         )
-        # 2026-01-26 は直近7日に有効6日あるため依然発火し、失敗記録される
         assert res_fail.delivery is not None
         assert res_fail.delivery.delivery_status == DELIVERY_STATUS_FAILED
         assert res_fail.delivery.error_message is not None
@@ -625,16 +626,24 @@ def test_notifier_security_mock_http_toml_cli_and_no_streamlit_import(tmp_path: 
 def test_default_toml_config_loads_cleanly() -> None:
     cfg = load_alert_config()
     assert cfg.general.active_terms_only is True
+    assert cfg.general.cooldown_days_critical_by_rule[RULE_CVR_DROP] == 2
+    assert cfg.general.cooldown_days_critical_by_rule[RULE_CPA_SPIKE] == 5
+    assert cfg.general.cooldown_days_critical_by_rule[RULE_PACE_DEVIATION] == 7
+    assert cfg.general.pace_near_deadline_cooldown_days == 3
     assert cfg.cvr.completion_rate.critical_window_days == 3
+    assert cfg.cvr.channel_form_start_rate.enabled is True
     assert cfg.pace.critical_pace_index == pytest.approx(0.80)
-    assert cfg.cpa.critical_relative_increase == pytest.approx(0.40)
+    assert cfg.cpa.spike_exclude_initial_days == 7
+    assert cfg.cpa.critical_relative_increase == pytest.approx(0.60)
+    assert cfg.cpa.critical_baseline_min_submits == 30
     assert DryRunNotifier().delivery_mode == DELIVERY_MODE_DRY_RUN
 
 
 def test_sustained_cpa_increase_and_invalid_toml_rejected(tmp_path: Path) -> None:
-    # 継続的 CPA 悪化（ゆでガエル対策）: Day 1-14 CPA=1000, Day 15-28 CPA=1350, Day 29-35 CPA=1500
-    # -> 直近7日(1500) vs 直前14日(1350) は +11.1%(通常Warning未満) だが、
-    #    募集累計(Day 1-28 平均 1175)比では +27.7% >= +25% で sustained_cpa_increase Warning!
+    # 継続的 CPA 悪化（初動7日除外後の募集累計ベースライン比）:
+    # Day 1-14 CPA=1000 (初動 Day1-7 除外 → Day8-14 が 1000円), Day 15-28 CPA=1300, Day 29-35 CPA=1520
+    # -> 直近7日(1520) vs 直前14日(1300) は +16.9%(通常Warning未満) だが、
+    #    初動除外後の募集累計(Day 8-28 平均 1200)比では +26.7% >= +25% で sustained_cpa_increase Warning!
     db_path = tmp_path / "cpa_sust.db"
     m, g, a, p = _make_baseline_term_data(
         term_id="CPA-SUST",
@@ -650,9 +659,9 @@ def test_sustained_cpa_increase_and_invalid_toml_rejected(tmp_path: Path) -> Non
     late_dates = set(_date_seq("2026-01-29", 7))
     for row in a:
         if row["date"] in mid_dates:
-            row["cost_jpy"] = 10_800  # 1350円
+            row["cost_jpy"] = 10_400  # 1300円
         elif row["date"] in late_dates:
-            row["cost_jpy"] = 12_000  # 1500円
+            row["cost_jpy"] = 12_160  # 1520円
     _seed_synthetic_db(db_path, master_rows=[m], ga4_rows=g, ads_rows=a, app_rows=p)
 
     _, _, events, _ = evaluate_alerts_for_db(db_path, reference_date="2026-02-04")
@@ -660,6 +669,7 @@ def test_sustained_cpa_increase_and_invalid_toml_rejected(tmp_path: Path) -> Non
     assert len(cpa_ev) == 1
     assert cpa_ev[0].severity == SEVERITY_WARNING
     assert cpa_ev[0].detail["trigger"] == "sustained_cpa_increase"
+    assert cpa_ev[0].detail["baseline_range"] == "2026-01-08〜2026-01-28"
 
     # 不正な TOML（critical_min_active_days > critical_window_days）は ValueError で弾く
     bad_toml = tmp_path / "bad_rules.toml"
@@ -876,6 +886,370 @@ def test_codex_regression_missing_apps_guard_failed_banner_unassigned_only_and_c
     level, headline, _ = evaluate_alert_banner(ref_e, terms_e, events_e, cov_e)
     assert level == "info"
     assert "判定を保留" in headline
+
+
+# ---------------------------------------------------------------------------
+# チューニング改修（論点 A-2 / B-2 / C-1）の単体・エッジケーステスト
+# ---------------------------------------------------------------------------
+def _make_fake_live_slack():
+    class _FakeSlack:
+        delivery_mode = DELIVERY_MODE_SLACK
+
+        def __init__(self) -> None:
+            self.sent_batches: list[list[str]] = []
+
+        def send(self, events, *, mode, reference_date, escalated_fingerprints=()):
+            from src.alerts.models import DeliveryResult
+
+            fps = [e.fingerprint for e in events]
+            if fps:
+                self.sent_batches.append(fps)
+            return DeliveryResult(
+                delivery_mode=DELIVERY_MODE_SLACK,
+                delivery_status=DELIVERY_STATUS_SENT if fps else DELIVERY_STATUS_SKIPPED,
+                sent_count=len(fps),
+                delivered_fingerprints=tuple(fps),
+            )
+
+    return _FakeSlack()
+
+
+def test_tuning_a2_per_rule_critical_cooldown_and_distinct_cpa_events(tmp_path: Path) -> None:
+    """A-2: ルール別 Critical クールダウン（CVR 2日 / CPA 5日 / Pace 7日・締切14日以内3日）と
+    CPA 別種重大事象（zero_cv / budget）が効率悪化クールダウンで抑止されないことを検証する。"""
+    # 1. Pace Critical: 残20日は 7日クールダウン（+6日抑止、+7日再通知）、締切14日以内は 3日クールダウン
+    db_pace = tmp_path / "cd_pace.db"
+    m, g, a, p = _make_baseline_term_data(
+        term_id="CD-PACE", start_date="2026-01-01", total_days=40, elapsed_days=35,
+        target_apps=400, daily_apps=4,  # ずっと R = 0.40 -> Critical
+    )
+    _seed_synthetic_db(db_pace, master_rows=[m], ga4_rows=g, ads_rows=a, app_rows=p)
+    fake = _make_fake_live_slack()
+
+    # Day 15 (2026-01-15, 残25日) 初報 -> 通知
+    r1 = evaluate_and_notify(db_pace, reference_date="2026-01-15", mode=MODE_DAILY, dry_run=False, notifier=fake)
+    assert len(r1.notifiable_events) == 1
+    # +6日 (2026-01-21, 残19日) -> 7日未満のため抑止
+    r2 = evaluate_and_notify(db_pace, reference_date="2026-01-21", mode=MODE_DAILY, dry_run=False, notifier=fake)
+    assert len(r2.notifiable_events) == 0 and len(r2.suppressed_events) == 1
+    # +7日 (2026-01-22, 残18日) -> 再通知
+    r3 = evaluate_and_notify(db_pace, reference_date="2026-01-22", mode=MODE_DAILY, dry_run=False, notifier=fake)
+    assert len(r3.notifiable_events) == 1
+    # 締切14日以内に入った 2026-01-27 (残13日) -> 2026-01-22 から 5日経過 >= 3日（短縮）のため再通知！
+    r4 = evaluate_and_notify(db_pace, reference_date="2026-01-27", mode=MODE_DAILY, dry_run=False, notifier=fake)
+    assert len(r4.notifiable_events) == 1
+    # +2日 (2026-01-29, 残11日) -> 3日未満のため抑止
+    r5 = evaluate_and_notify(db_pace, reference_date="2026-01-29", mode=MODE_DAILY, dry_run=False, notifier=fake)
+    assert len(r5.notifiable_events) == 0 and len(r5.suppressed_events) == 1
+    # +3日 (2026-01-30, 残10日) -> 再通知
+    r6 = evaluate_and_notify(db_pace, reference_date="2026-01-30", mode=MODE_DAILY, dry_run=False, notifier=fake)
+    assert len(r6.notifiable_events) == 1
+
+    # 2. CVR Critical: 2日クールダウン（+1日抑止、+2日再通知）
+    db_cvr = tmp_path / "cd_cvr.db"
+    mc, gc, ac, pc = _make_baseline_term_data(
+        term_id="CD-CVR", start_date="2026-01-01", total_days=40, elapsed_days=28,
+        daily_form_start=40, daily_submit=16,
+    )
+    for row in gc:
+        if row["date"] >= "2026-01-23":
+            row["application_submit"] = 2  # 継続急落
+    _seed_synthetic_db(db_cvr, master_rows=[mc], ga4_rows=gc, ads_rows=ac, app_rows=pc)
+    fake_cvr = _make_fake_live_slack()
+
+    rc1 = evaluate_and_notify(db_cvr, reference_date="2026-01-25", mode=MODE_DAILY, dry_run=False, notifier=fake_cvr)
+    assert any(e.rule_id == RULE_CVR_DROP for e in rc1.notifiable_events)
+    rc2 = evaluate_and_notify(db_cvr, reference_date="2026-01-26", mode=MODE_DAILY, dry_run=False, notifier=fake_cvr)
+    assert not any(e.rule_id == RULE_CVR_DROP for e in rc2.notifiable_events)
+    assert any(s.event.rule_id == RULE_CVR_DROP for s in rc2.suppressed_events)
+    rc3 = evaluate_and_notify(db_cvr, reference_date="2026-01-27", mode=MODE_DAILY, dry_run=False, notifier=fake_cvr)
+    assert any(e.rule_id == RULE_CVR_DROP for e in rc3.notifiable_events)
+
+    # 3. CPA 効率悪化通知の翌日に CVゼロ浪費 (zero_cv_spend) が発生しても別 fingerprint のため即時通知されること
+    db_cpa = tmp_path / "cd_cpa_distinct.db"
+    ma, ga, aa, pa = _make_baseline_term_data(
+        term_id="CD-CPA", start_date="2026-01-01", total_days=45, elapsed_days=30,
+        target_apps=450, daily_apps=10, daily_submit=16, paid_submit_ratio=0.5,
+        daily_ad_cost=10_000, ad_budget_jpy=900_000,
+    )
+    # 2026-01-19〜2026-01-25 に CPA 急騰 (+70%, 17,000円/日)
+    for row in aa:
+        if "2026-01-19" <= str(row["date"]) <= "2026-01-25":
+            row["cost_jpy"] = 17_000
+    _seed_synthetic_db(db_cpa, master_rows=[ma], ga4_rows=ga, ads_rows=aa, app_rows=pa)
+    fake_cpa = _make_fake_live_slack()
+
+    ra1 = evaluate_and_notify(db_cpa, reference_date="2026-01-25", mode=MODE_DAILY, dry_run=False, notifier=fake_cpa)
+    assert any(e.scope_key == "Paid Search" and e.detail["trigger"] == "short_term_cpa_spike" for e in ra1.notifiable_events)
+
+    # 翌日 (2026-01-26) に直近7日間の Paid Search 申込が 0 件へ悪化 (zero_cv_spend) -> 5日クールダウンに抑止されず即時通知！
+    zero_ga4_updates = []
+    for d in _date_seq("2026-01-20", 7):
+        zero_ga4_updates.append(
+            {
+                "date": d, "landing_page": "/lp/syn-01", "channel_group": "Paid Search",
+                "sessions": 100, "total_users": 100, "new_users": 100, "engaged_sessions": 100,
+                "form_start": 20, "application_submit": 0,
+            }
+        )
+    upsert_ga4_daily(pd.DataFrame(zero_ga4_updates), db_path=db_cpa)
+    ra2 = evaluate_and_notify(db_cpa, reference_date="2026-01-26", mode=MODE_DAILY, dry_run=False, notifier=fake_cpa)
+    assert any(e.scope_key == "Paid Search:zero_cv" and e.detail["trigger"] == "zero_cv_spend" for e in ra2.notifiable_events)
+
+
+def test_tuning_b2_cpa_initial_exclusion_and_baseline_cv_guard(tmp_path: Path) -> None:
+    """B-2: 初動7日ベースライン除外（誤報防止＆初動期の実害即検知）と、
+    ベースライン最低CV分離（小規模ノイズ除外＋本物の急落取りこぼし防止）を検証する。"""
+    # 1. 初動7日(Day 1-7)だけ CPA が極端に安く(500円)、Day 8-21 は一定(1,250円) -> 初動除外により Day 21 で誤報ゼロ
+    db_init = tmp_path / "b2_init.db"
+    m, g, a, p = _make_baseline_term_data(
+        term_id="B2-INIT", start_date="2026-01-01", total_days=40, elapsed_days=21,
+        target_apps=400, daily_apps=10, daily_submit=16, paid_submit_ratio=0.5,
+        daily_ad_cost=10_000, ad_budget_jpy=600_000,
+    )
+    init_7 = set(_date_seq("2026-01-01", 7))
+    for row in a:
+        if row["date"] in init_7:
+            row["cost_jpy"] = 4_000  # 初動だけ安い (CPA 500円)
+    _seed_synthetic_db(db_init, master_rows=[m], ga4_rows=g, ads_rows=a, app_rows=p)
+
+    _, _, ev_init, _ = evaluate_alerts_for_db(db_init, reference_date="2026-01-21")
+    assert not any(e.rule_id == RULE_CPA_SPIKE for e in ev_init)
+
+    # 2. 初動期 (経過10日) でも CVゼロ浪費 (広告費3万円超) と 予算超過 は即時 Critical 検知されること
+    db_early_real = tmp_path / "b2_early_real.db"
+    me, ge, ae, pe = _make_baseline_term_data(
+        term_id="B2-EARLY", start_date="2026-01-01", total_days=40, elapsed_days=10,
+        target_apps=400, daily_apps=10, daily_ad_cost=6_000, ad_budget_jpy=50_000,  # 累積6万 > 予算5万
+    )
+    for row in ge:
+        if row["channel_group"] == "Paid Search" and row["date"] >= "2026-01-04":
+            row["application_submit"] = 0
+    _seed_synthetic_db(db_early_real, master_rows=[me], ga4_rows=ge, ads_rows=ae, app_rows=pe)
+    _, _, ev_early, _ = evaluate_alerts_for_db(db_early_real, reference_date="2026-01-10")
+    triggers = {e.detail.get("trigger") for e in ev_early if e.rule_id == RULE_CPA_SPIKE}
+    assert "zero_cv_spend" in triggers
+    assert "budget_overrun" in triggers
+
+    # 3. 小規模チャネル (比較期間14日合計 CV=14件 < 30) は +100% でも Critical 抑止（ノイズ除外）
+    db_small = tmp_path / "b2_small.db"
+    ms, gs, as_, ps = _make_baseline_term_data(
+        term_id="B2-SMALL", start_date="2026-01-01", total_days=45, elapsed_days=28,
+        target_apps=450, daily_apps=10, daily_submit=2, paid_submit_ratio=0.5,  # paid=1/日 -> 14日計14件
+        daily_ad_cost=5_000, ad_budget_jpy=800_000,
+    )
+    for row in as_:
+        if row["date"] >= "2026-01-22":
+            row["cost_jpy"] = 10_000  # CPA +100%, 7日広告費 70,000円
+    _seed_synthetic_db(db_small, master_rows=[ms], ga4_rows=gs, ads_rows=as_, app_rows=ps)
+    _, _, ev_small, _ = evaluate_alerts_for_db(db_small, reference_date="2026-01-28")
+    assert not any(
+        e.rule_id == RULE_CPA_SPIKE and e.severity == SEVERITY_CRITICAL for e in ev_small
+    )
+
+    # 4. 平常規模十分 (比較期間14日合計 CV=42件 >= 30) で、直近7日のCVが 21件 -> 7件へ激減 (CPA +200%)
+    #    直近CVが 7件 (< 15 だが >= 5) でも取りこぼさず Critical 検知されること！
+    db_drop = tmp_path / "b2_real_drop.db"
+    md, gd, ad, pd_ = _make_baseline_term_data(
+        term_id="B2-DROP", start_date="2026-01-01", total_days=45, elapsed_days=28,
+        target_apps=450, daily_apps=10, daily_submit=6, paid_submit_ratio=0.5,  # paid=3/日 -> 14日計42件
+        daily_ad_cost=9_000, ad_budget_jpy=900_000,  # 7日広告費 63,000円 >= 50,000円
+    )
+    for row in gd:
+        if row["channel_group"] == "Paid Search" and row["date"] >= "2026-01-22":
+            row["application_submit"] = 1  # 7日合計 7件 (平常21件 -> 7件, CPA 3倍 = +200%)
+    _seed_synthetic_db(db_drop, master_rows=[md], ga4_rows=gd, ads_rows=ad, app_rows=pd_)
+    _, _, ev_drop, _ = evaluate_alerts_for_db(db_drop, reference_date="2026-01-28")
+    crit_cpa = [e for e in ev_drop if e.rule_id == RULE_CPA_SPIKE and e.severity == SEVERITY_CRITICAL]
+    assert len(crit_cpa) == 1
+    assert crit_cpa[0].detail["baseline_submits"] == 42
+    assert crit_cpa[0].detail["recent_submits"] == 7
+
+
+def test_tuning_c1_channel_cvr_drop_small_guard_and_overall_merge(tmp_path: Path) -> None:
+    """C-1: 全体では希釈される特定チャネルの短期 CVR 低下を Warning で捕捉し、
+    小母数チャネルは抑止、全体アラート同時成立時は 1 件に統合し内訳を保持することを検証する。"""
+    # 1. 大規模 Organic Search は正常 (遷移率 20%)、Organic Social のみ直近2日間で低関心流入が急増して 20% -> 4%
+    db_ch = tmp_path / "c1_channel.db"
+    m, g, a, p = _make_baseline_term_data(
+        term_id="C1-CH", start_date="2026-01-01", total_days=40, elapsed_days=25,
+        daily_sessions=1000, daily_form_start=200, daily_submit=80,  # 大規模正常ベース
+    )
+    # Organic Social (平常 25sess/日・form_start 5件/日 = 20%、14日計 350sess >= 200) と
+    # 極小 Referral (平常 5sess/日 -> 14日計 70sess < 200) を追加
+    for d in _date_seq("2026-01-01", 25):
+        is_buzz = d in {"2026-01-24", "2026-01-25"}
+        g.append(
+            {
+                "date": d, "landing_page": "/lp/syn-01", "channel_group": "Organic Social",
+                "sessions": 120 if is_buzz else 25,  # 直近3日計 265 >= 150
+                "total_users": 120 if is_buzz else 25,
+                "new_users": 120 if is_buzz else 25,
+                "engaged_sessions": 60 if is_buzz else 20,
+                "form_start": 4 if is_buzz else 5,  # 直近3日 13/265 = 4.9% vs 基準 20% (-75.5%, -15.1pt)
+                "application_submit": 2,
+            }
+        )
+        g.append(
+            {
+                "date": d, "landing_page": "/lp/syn-01", "channel_group": "Referral",
+                "sessions": 5, "total_users": 5, "new_users": 5, "engaged_sessions": 5,
+                "form_start": 0 if is_buzz else 1,  # 小母数のためガード対象
+                "application_submit": 0,
+            }
+        )
+    _seed_synthetic_db(db_ch, master_rows=[m], ga4_rows=g, ads_rows=a, app_rows=p)
+
+    _, _, events, _ = evaluate_alerts_for_db(db_ch, reference_date="2026-01-25")
+    cvr_events = [e for e in events if e.rule_id == RULE_CVR_DROP]
+    # 全体合算は希釈され非検知、Organic Social のみチャネル別 Warning 検知、極小 Referral は非検知
+    assert len(cvr_events) == 1
+    assert cvr_events[0].severity == SEVERITY_WARNING
+    assert cvr_events[0].scope_key == "Organic Social:form_start_rate"
+    assert cvr_events[0].detail["trigger"] == "channel_short_term_drop"
+
+    # 2. 全チャネル一斉に ②申込完了率が急落した場合は、全体 Critical の 1 件へ集約し affected_channels に内訳を保持
+    db_merge = tmp_path / "c1_merge.db"
+    mm, gm, am, pm = _make_baseline_term_data(
+        term_id="C1-MERGE", start_date="2026-01-01", total_days=40, elapsed_days=25,
+        daily_sessions=400, daily_form_start=80, daily_submit=32,  # 各チャネル form_start=40/日 -> 3日計120, 14日計560
+    )
+    for row in gm:
+        if row["date"] in {"2026-01-23", "2026-01-24", "2026-01-25"}:
+            row["application_submit"] = 4  # 完了率 40% -> 10%
+    _seed_synthetic_db(db_merge, master_rows=[mm], ga4_rows=gm, ads_rows=am, app_rows=pm)
+
+    _, _, ev_merge, _ = evaluate_alerts_for_db(db_merge, reference_date="2026-01-25")
+    comp_events = [e for e in ev_merge if e.rule_id == RULE_CVR_DROP and "completion_rate" in e.scope_key]
+    assert len(comp_events) == 1  # 個別チャネル Warning が重複発火していないこと
+    assert comp_events[0].severity == SEVERITY_CRITICAL
+    assert comp_events[0].scope_key == "completion_rate"
+    affected = comp_events[0].detail.get("affected_channels", [])
+    affected_names = {item["channel_group"] for item in affected}
+    assert affected_names == {"Organic Search", "Paid Search"}
+    assert "主な低下チャネル" in comp_events[0].summary_text
+
+
+def test_codex_tuning_review_regressions(tmp_path: Path) -> None:
+    """Codex チューニングレビュー指摘 #1/#2/#3/#5/#6 の回帰テスト。"""
+    # #1: 旧形式 TOML (cooldown_days_critical = 1 のみ) で全ルールが 1日を継承すること
+    legacy_toml = tmp_path / "legacy_cd.toml"
+    legacy_toml.write_text("[general]\ncooldown_days_critical = 1\n", encoding="utf-8")
+    legacy_cfg = load_alert_config(legacy_toml)
+    assert legacy_cfg.general.resolve_critical_cooldown_days(RULE_CVR_DROP) == 1
+    assert legacy_cfg.general.resolve_critical_cooldown_days(RULE_CPA_SPIKE) == 1
+    assert legacy_cfg.general.resolve_critical_cooldown_days(RULE_PACE_DEVIATION) == 1
+    assert legacy_cfg.general.resolve_critical_cooldown_days(RULE_PACE_DEVIATION, is_near_deadline=True) == 1
+
+    # 全体 4日 + cvr_drop のみ 1日上書き
+    partial_toml = tmp_path / "partial_cd.toml"
+    partial_toml.write_text(
+        "[general]\ncooldown_days_critical = 4\n[general.cooldown_days_critical_by_rule]\ncvr_drop = 1\n",
+        encoding="utf-8",
+    )
+    partial_cfg = load_alert_config(partial_toml)
+    assert partial_cfg.general.resolve_critical_cooldown_days(RULE_CVR_DROP) == 1
+    assert partial_cfg.general.resolve_critical_cooldown_days(RULE_CPA_SPIKE) == 4
+    assert partial_cfg.general.resolve_critical_cooldown_days(RULE_PACE_DEVIATION) == 4
+
+    # 実際に旧形式 TOML では Pace Critical が翌日に再通知されること
+    db_leg = tmp_path / "legacy_pace.db"
+    m_l, g_l, a_l, p_l = _make_baseline_term_data(
+        term_id="LEG-01", start_date="2026-01-01", total_days=40, elapsed_days=22,
+        target_apps=400, daily_apps=4,
+    )
+    _seed_synthetic_db(db_leg, master_rows=[m_l], ga4_rows=g_l, ads_rows=a_l, app_rows=p_l)
+    fake = _make_fake_live_slack()
+    r1 = evaluate_and_notify(
+        db_leg, reference_date="2026-01-20", mode=MODE_DAILY, dry_run=False,
+        config_path=legacy_toml, notifier=fake,
+    )
+    r2 = evaluate_and_notify(
+        db_leg, reference_date="2026-01-21", mode=MODE_DAILY, dry_run=False,
+        config_path=legacy_toml, notifier=fake,
+    )
+    assert len(r1.notifiable_events) == 1
+    assert len(r2.notifiable_events) == 1
+
+    # #2: 浮動小数点境界 (18.0% -> 11.7%: ちょうど相対 -35%, 絶対 -6.3pt) で漏れず検知し、直下 (11.8%) は非検知
+    db_eps = tmp_path / "eps_boundary.db"
+    m_b, g_b, a_b, p_b = _make_baseline_term_data(
+        term_id="EPS-01", start_date="2026-01-01", total_days=40, elapsed_days=25,
+        daily_sessions=2000, daily_form_start=400, daily_submit=160,
+    )
+    # Organic Social: 基準 18/100 = 18.0%、直近3日合計 form_start=1000, submit=117 -> 11.7% (ちょうど -35%)
+    for d in _date_seq("2026-01-01", 25):
+        if d == "2026-01-23":
+            fs, sub = 400, 47
+        elif d == "2026-01-24":
+            fs, sub = 300, 35
+        elif d == "2026-01-25":
+            fs, sub = 300, 35  # 計 117 / 1000 = 0.117
+        else:
+            fs, sub = 100, 18  # 0.18
+        g_b.append(
+            {
+                "date": d, "landing_page": "/lp/syn-01", "channel_group": "Organic Social",
+                "sessions": 1000, "total_users": 1000, "new_users": 1000, "engaged_sessions": 900,
+                "form_start": fs, "application_submit": sub,
+            }
+        )
+    _seed_synthetic_db(db_eps, master_rows=[m_b], ga4_rows=g_b, ads_rows=a_b, app_rows=p_b)
+    _, _, ev_exact, _ = evaluate_alerts_for_db(db_eps, reference_date="2026-01-25")
+    assert any(e.scope_key == "Organic Social:completion_rate" for e in ev_exact)
+
+    # 直下 (submit 118 / 1000 = 11.8% -> 相対 -34.44% < 35%) は非検知
+    upsert_ga4_daily(
+        pd.DataFrame(
+            [
+                {
+                    "date": "2026-01-25", "landing_page": "/lp/syn-01", "channel_group": "Organic Social",
+                    "sessions": 1000, "total_users": 1000, "new_users": 1000, "engaged_sessions": 900,
+                    "form_start": 300, "application_submit": 36,  # 計 118 / 1000
+                }
+            ]
+        ),
+        db_path=db_eps,
+    )
+    _, _, ev_below, _ = evaluate_alerts_for_db(db_eps, reference_date="2026-01-25")
+    assert not any(e.scope_key == "Organic Social:completion_rate" for e in ev_below)
+
+    # #3: 直近3日窓に2日分のみ（全体3日/7日窓は未達だがチャネル別2日窓は正常評価）で judged_checks >= 1 になること
+    db_ch_j = tmp_path / "ch_judged.db"
+    m_j, g_j, _, p_j = _make_baseline_term_data(
+        term_id="CH-JUDGED", start_date="2026-01-01", total_days=40, elapsed_days=25,
+        daily_sessions=400, daily_form_start=100, daily_submit=40, ad_budget_jpy=0,
+    )
+    # 2026-01-23 の GA4 行だけ欠落させ、直近3日窓 (23,24,25) の有効日数を 2日 にする（全体7日窓は22以前も間引いて4日にする）
+    drop_days = {"2026-01-19", "2026-01-20", "2026-01-23"}
+    g_j_filt = [row for row in g_j if row["date"] not in drop_days]
+    _seed_synthetic_db(db_ch_j, master_rows=[m_j], ga4_rows=g_j_filt, ads_rows=[], app_rows=p_j)
+    _, _, ev_j, _, cov_j = evaluate_alerts_with_coverage(db_ch_j, reference_date="2026-01-25")
+    assert not any(e.rule_id == RULE_CVR_DROP for e in ev_j)
+    assert not any("申込完了率" in r or "フォーム遷移率" in r for r in cov_j.skipped_reasons)
+    assert cov_j.judged_checks >= 2
+
+    # #5: TOML 型チェック（文字列 "false" や小数 0.5 を拒否）
+    bad_bool_toml = tmp_path / "bad_bool.toml"
+    bad_bool_toml.write_text('[cvr.channel_completion_rate]\nenabled = "false"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="enabled"):
+        load_alert_config(bad_bool_toml)
+
+    bad_float_cd_toml = tmp_path / "bad_float_cd.toml"
+    bad_float_cd_toml.write_text(
+        "[general.cooldown_days_critical_by_rule]\ncvr_drop = 0.5\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="cvr_drop"):
+        load_alert_config(bad_float_cd_toml)
+
+    # #6: enabled = false 時に UI の適用中ルール一覧に「無効」と表示されること
+    disabled_toml = tmp_path / "disabled_ch.toml"
+    disabled_toml.write_text("[cvr.channel_completion_rate]\nenabled = false\n", encoding="utf-8")
+    disabled_cfg = load_alert_config(disabled_toml)
+    rules_df = build_rules_summary_df(disabled_cfg)
+    ch_row = rules_df[rules_df["ルール"] == "チャネル別 CVR 急落（GA4）"].iloc[0]
+    assert "申込完了率：無効" in str(ch_row["Warning（週次・注意）"])
+    assert "フォーム遷移率（直近" in str(ch_row["Warning（週次・注意）"])
 
 
 @pytest.mark.ui
