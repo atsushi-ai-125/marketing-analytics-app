@@ -12,6 +12,10 @@
     powershell -ExecutionPolicy Bypass -File .\scripts\codex_review.ps1 -BranchDiff
 
 .EXAMPLE
+    # モデルと推論強度を指定してレビュー
+    powershell -ExecutionPolicy Bypass -File .\scripts\codex_review.ps1 -Model gpt-6.3-astra -ReasoningEffort high
+
+.EXAMPLE
     # Codex を呼ばずに生成プロンプトと対象ファイルのみ確認
     powershell -ExecutionPolicy Bypass -File .\scripts\codex_review.ps1 -DryRun
 #>
@@ -20,6 +24,7 @@ param(
     [switch]$BranchDiff,
     [string]$BaseBranch = "main",
     [string]$Model = "",
+    [string]$ReasoningEffort = "",
     [string]$ExtraContext = "",
     [switch]$DryRun
 )
@@ -87,6 +92,12 @@ Write-Host "=== Codex 日常レビュー ===" -ForegroundColor Cyan
 Write-Host "ブランチ  : $currentBranch ($headShort)"
 Write-Host "対象モード: $targetModeLabel"
 Write-Host "対象件数  : $($changedFiles.Count) 件"
+if (-not [string]::IsNullOrWhiteSpace($Model)) {
+    Write-Host "モデル    : $Model"
+}
+if (-not [string]::IsNullOrWhiteSpace($ReasoningEffort)) {
+    Write-Host "推論強度  : $ReasoningEffort"
+}
 
 if ($DryRun) {
     Write-Host ""
@@ -122,6 +133,9 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($Model)) {
         $codexArgs += @("-m", $Model)
     }
+    if (-not [string]::IsNullOrWhiteSpace($ReasoningEffort)) {
+        $codexArgs += @("-c", "model_reasoning_effort=$ReasoningEffort")
+    }
     $codexArgs += "-"
 
     Write-Host "Codex (read-only) を実行中..." -ForegroundColor Cyan
@@ -139,16 +153,25 @@ try {
     }
 
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
-    $header = @(
+    $headerLines = @(
         "# Codex 日常レビュー結果"
         ""
         "- 実行日時: $timestamp"
         "- ブランチ: ``$currentBranch`` (``$headShort``)"
         "- 対象: $targetModeLabel"
+    )
+    if (-not [string]::IsNullOrWhiteSpace($Model)) {
+        $headerLines += "- モデル: ``$Model``"
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ReasoningEffort)) {
+        $headerLines += "- 推論強度: ``$ReasoningEffort``"
+    }
+    $headerLines += @(
         ""
         "---"
         ""
-    ) -join "`n"
+    )
+    $header = $headerLines -join "`n"
 
     [System.IO.File]::WriteAllText($resolvedOutput, $header + $reviewBody + "`n", $utf8NoBom)
 
