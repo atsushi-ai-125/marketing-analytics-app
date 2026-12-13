@@ -15,7 +15,12 @@ from typing import Iterable
 import pandas as pd
 
 from src.analytics.channel_metrics import DashboardAnalysisResult, analyze_term_dashboard
-from src.analytics.constants import FUNNEL_MIN_BENCHMARK_DENOMINATOR
+from src.analytics.constants import (
+    FLOAT_CMP_TOL,
+    FUNNEL_MIN_BENCHMARK_DENOMINATOR,
+    FUNNEL_VOLUME_CRITICAL_THRESHOLD,
+    FUNNEL_VOLUME_WARNING_THRESHOLD,
+)
 from src.analytics.forecast import (
     BacktestReport,
     ForecastAnalysisResult,
@@ -348,6 +353,52 @@ def run_funnel_auxiliary_analysis(
     }
 
 
+def _build_volume_shortage_conclusion(
+    *,
+    volume_ctx: FunnelVolumeContext,
+    course_name: str,
+    term_id: str,
+    worst_summary: WorstRollingWindowFact,
+    is_critical: bool,
+) -> FunnelConclusion:
+    """入口ボリューム不足（赤／黄）の結論サマリーを整形して返す。"""
+    rec_txt = (
+        f"{volume_ctx.recent_7d_daily_sessions:,.0f} /日"
+        if volume_ctx.recent_7d_daily_sessions is not None
+        else "—"
+    )
+    req_txt = (
+        f"{volume_ctx.required_daily_sessions_estimate:,.0f} /日"
+        if volume_ctx.required_daily_sessions_estimate is not None
+        else "—"
+    )
+    ratio_pct = (volume_ctx.daily_session_sufficiency_ratio or 0.0) * 100.0
+    common_prefix = (
+        f"終点 {volume_ctx.recent_7d_window_end} の直近 7 日平均（取得 {volume_ctx.recent_7d_days}/7 日）："
+        f"{rec_txt} vs 必要目安 {req_txt}【推定値】。"
+    )
+    if is_critical:
+        return FunnelConclusion(
+            level="danger",
+            headline=f"🔴 {course_name}（{term_id}）：集客人数（セッション）が大きく不足しています（充足率 {ratio_pct:.1f}%）",
+            detail=(
+                f"{common_prefix}"
+                "申込率が平常水準であれば、LP 改修より集客量・広告投下の拡大が最優先です。"
+                "（※ 全体の進捗判定は「目標進捗一覧」をご確認ください）"
+            ),
+            worst_window=worst_summary,
+        )
+    return FunnelConclusion(
+        level="warning",
+        headline=f"🟡 {course_name}（{term_id}）：直近の集客ペースが目標目安をやや下回っています（充足率 {ratio_pct:.1f}%）",
+        detail=(
+            f"{common_prefix}"
+            "※ 本診断は直近 7 日の集客量のみの評価です（U 字型推移の中盤では、目標進捗一覧が 🟢 順調でも 100% 未満になり得ます）。"
+        ),
+        worst_window=worst_summary,
+    )
+
+
 def evaluate_funnel_conclusion(
     res: DashboardAnalysisResult,
     volume_ctx: FunnelVolumeContext,
@@ -365,10 +416,8 @@ def evaluate_funnel_conclusion(
         hide_unassigned=hide_unassigned,
         min_form_start=FUNNEL_MIN_BENCHMARK_DENOMINATOR,
     )
-    vol_judged = (
-        volume_ctx.is_active_term
-        and volume_ctx.daily_session_sufficiency_ratio is not None
-    )
+    vol_ratio = volume_ctx.daily_session_sufficiency_ratio
+    vol_judged = volume_ctx.is_active_term and vol_ratio is not None
     comp_judged = worst_summary.available and (worst_summary.diff_pt is not None)
     ch_scope_txt = (
         f"選択 {len(selected_channels)} チャネル"
@@ -389,29 +438,13 @@ def evaluate_funnel_conclusion(
             detail="下の「③ 流入チャネルで絞り込み」から 1 つ以上のチャネルを選択してください。",
             worst_window=worst_summary,
         )
-    if vol_judged and volume_ctx.daily_session_sufficiency_ratio < 0.85:  # type: ignore[operator]
-        rec_txt = (
-            f"{volume_ctx.recent_7d_daily_sessions:,.0f} /日"
-            if volume_ctx.recent_7d_daily_sessions is not None
-            else "—"
-        )
-        req_txt = (
-            f"{volume_ctx.required_daily_sessions_estimate:,.0f} /日"
-            if volume_ctx.required_daily_sessions_estimate is not None
-            else "—"
-        )
-        return FunnelConclusion(
-            level="danger",
-            headline=(
-                f"🔴 {course_name}（{term_id}）：集客人数（セッション）が大幅に不足しています"
-                f"（充足率 {volume_ctx.daily_session_sufficiency_ratio * 100:.1f}%）"
-            ),
-            detail=(
-                f"終点 {volume_ctx.recent_7d_window_end} の直近 7 日平均（取得 {volume_ctx.recent_7d_days}/7 日）："
-                f"{rec_txt} vs 必要目安 {req_txt}【推定値】。"
-                "申込率が平常水準であれば、LP 改修より集客量・広告投下の拡大が最優先です。"
-            ),
-            worst_window=worst_summary,
+    if vol_judged and (vol_ratio + FLOAT_CMP_TOL) < FUNNEL_VOLUME_CRITICAL_THRESHOLD:  # type: ignore[operator]
+        return _build_volume_shortage_conclusion(
+            volume_ctx=volume_ctx,
+            course_name=course_name,
+            term_id=term_id,
+            worst_summary=worst_summary,
+            is_critical=True,
         )
     if comp_judged and worst_summary.diff_pt <= -0.03:  # type: ignore[operator]
         return FunnelConclusion(
@@ -425,6 +458,14 @@ def evaluate_funnel_conclusion(
                 "下の「3. 時期別の変化」で、全チャネル一斉の低下（フォーム障害疑い）か特定チャネルのみの低下かを確認してください。"
             ),
             worst_window=worst_summary,
+        )
+    if vol_judged and (vol_ratio + FLOAT_CMP_TOL) < FUNNEL_VOLUME_WARNING_THRESHOLD:  # type: ignore[operator]
+        return _build_volume_shortage_conclusion(
+            volume_ctx=volume_ctx,
+            course_name=course_name,
+            term_id=term_id,
+            worst_summary=worst_summary,
+            is_critical=False,
         )
     if not vol_judged and not comp_judged:
         return FunnelConclusion(
@@ -441,7 +482,7 @@ def evaluate_funnel_conclusion(
     unjudged_items: list[str] = []
     if vol_judged:
         judged_items.append(
-            f"入口ボリューム（終点 {volume_ctx.recent_7d_window_end}・充足率 {volume_ctx.daily_session_sufficiency_ratio * 100:.1f}%）"
+            f"入口ボリューム（終点 {volume_ctx.recent_7d_window_end}・充足率 {vol_ratio * 100:.1f}%）"  # type: ignore[operator]
         )
     elif volume_ctx.is_active_term:
         unjudged_items.append("入口ボリューム（データ不足）")

@@ -1064,3 +1064,87 @@ def test_codex_review_regressions_missing_overlap_calendar_low_n_and_float_bound
     assert st.session_state["test_range_key"] == fallback
 
 
+def test_evaluate_funnel_conclusion_volume_three_tiers():
+    """入口ボリューム充足率が <70% で赤、70〜95% で黄、>=95% で緑になること（E-2027S 83.6% 誤赤の回帰防止）。"""
+    from src.analytics.channel_metrics import (
+        DashboardAnalysisResult,
+        MissingAdContext,
+        TermOverallSummary,
+    )
+    from src.analytics.funnel import FunnelVolumeContext
+    from src.analytics.service import evaluate_funnel_conclusion
+
+    overall = TermOverallSummary(
+        term_id="E-2027S",
+        course_name="AIビジネス基礎",
+        start_date="2026-10-01",
+        end_date="2026-10-31",
+        actual_applications=1500,
+        total_sessions=30000,
+        total_ga4_form_start=6000,
+        total_ga4_submit=1350,
+        overall_actual_cvr=0.05,
+        total_ad_cost_jpy=500000,
+        ga4_measurement_rate=0.90,
+        weekly_measurement_df=pd.DataFrame(),
+        includes_out_of_period=False,
+        ad_cost_missing_days=0,
+        common_days=31,
+        date_mismatch_days=0,
+        overall_actual_per_form_start_rate=0.25,
+        common_ga4_submit_completion_rate=0.225,
+        has_ga4_data=True,
+        ga4_active_days=31,
+    )
+    res = DashboardAnalysisResult(
+        overall=overall,
+        missing_ads=MissingAdContext(),
+        channel_daily_df=pd.DataFrame(),
+        channel_summary_df=pd.DataFrame(),
+        paid_cpa_daily_df=pd.DataFrame(),
+        paid_cpa_summary_df=pd.DataFrame(),
+        platform_daily_df=pd.DataFrame(),
+        platform_summary_df=pd.DataFrame(),
+    )
+
+    def _make_vol(ratio: float) -> FunnelVolumeContext:
+        return FunnelVolumeContext(
+            term_id="E-2027S",
+            is_active_term=True,
+            recent_7d_daily_sessions=1000.0 * ratio,
+            recent_7d_days=7,
+            recent_7d_window_end="2026-10-31",
+            selected_period_avg_daily_sessions=1000.0,
+            selected_period_active_days=31,
+            required_daily_applications=50.0,
+            recent_7d_daily_applications=45.0,
+            term_overall_actual_cvr=0.05,
+            required_daily_sessions_estimate=1000.0,
+            daily_session_gap_estimate=1000.0 * (ratio - 1.0),
+            daily_session_sufficiency_ratio=ratio,
+            remaining_days=30,
+            completed_avg_daily_sessions=1200.0,
+            completed_term_count=5,
+        )
+
+    c_red = evaluate_funnel_conclusion(res, _make_vol(0.319), "AIビジネス基礎", ["Organic Search"])
+    assert c_red.level == "danger"
+    assert "大きく不足" in c_red.headline
+
+    c_warn = evaluate_funnel_conclusion(res, _make_vol(0.836), "AIビジネス基礎", ["Organic Search"])
+    assert c_warn.level == "warning"
+    assert "やや下回っています" in c_warn.headline
+
+    c_ok = evaluate_funnel_conclusion(res, _make_vol(0.98), "AIビジネス基礎", ["Organic Search"])
+    assert c_ok.level == "ok"
+
+    # #4 境界誤差許容: 0.70 - 1e-12 は赤ではなく黄、0.95 - 1e-12 は黄ではなく緑
+    c_bound_70 = evaluate_funnel_conclusion(
+        res, _make_vol(0.70 - 1e-12), "AIビジネス基礎", ["Organic Search"]
+    )
+    assert c_bound_70.level == "warning"
+
+    c_bound_95 = evaluate_funnel_conclusion(
+        res, _make_vol(0.95 - 1e-12), "AIビジネス基礎", ["Organic Search"]
+    )
+    assert c_bound_95.level == "ok"

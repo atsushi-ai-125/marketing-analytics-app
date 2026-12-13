@@ -14,8 +14,8 @@ SEVERITY_RANK: dict[str, int] = {
     SEVERITY_WARNING: 1,
 }
 SEVERITY_LABELS: dict[str, str] = {
-    SEVERITY_CRITICAL: "🔴 Critical（即時対応）",
-    SEVERITY_WARNING: "🟡 Warning（注意・週次）",
+    SEVERITY_CRITICAL: "🔴 緊急（即時対応）",
+    SEVERITY_WARNING: "🟡 注意（週次確認）",
 }
 
 # 検知ルール種別

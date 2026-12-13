@@ -253,7 +253,8 @@ def count_unacknowledged_alerts(
 ) -> dict[str, int]:
     """未確認アラートの重要度別件数（最新基準日または全期間）を軽量取得する。
 
-    同一 fingerprint が複数回記録されている場合は最新の未確認のみをユニーク件数として数える。
+    同一 fingerprint（指定基準日内、または全期間最新）で注意→緊急へ昇格した場合も、
+    最新履歴（reference_date DESC, id DESC）の 1 件のみを採用して重複計上を防ぐ。
     """
     params: list[object] = []
     date_cond = ""
@@ -262,12 +263,22 @@ def count_unacknowledged_alerts(
         params.append(str(reference_date))
 
     sql = f"""
-        SELECT severity, COUNT(DISTINCT fingerprint) AS cnt
-        FROM alert_history
-        WHERE acknowledged = 0
-          AND delivery_status IN ('sent', 'previewed', 'recorded', 'failed', 'sending')
-          {date_cond}
-        GROUP BY severity
+        SELECT latest.severity, COUNT(*) AS cnt
+        FROM (
+            SELECT
+                severity,
+                acknowledged,
+                ROW_NUMBER() OVER (
+                    PARTITION BY fingerprint
+                    ORDER BY reference_date DESC, id DESC
+                ) AS rn
+            FROM alert_history
+            WHERE delivery_status IN ('sent', 'previewed', 'recorded', 'failed', 'sending')
+              {date_cond}
+        ) AS latest
+        WHERE latest.rn = 1
+          AND latest.acknowledged = 0
+        GROUP BY latest.severity
     """
     counts = {"critical": 0, "warning": 0}
     with get_connection(db_path) as conn:

@@ -41,9 +41,9 @@ FORECAST_STATUS_INSUFFICIENT_HISTORY = "insufficient_history"
 FORECAST_STATUS_ZERO_ACTUAL = "zero_actual"
 FORECAST_STATUS_INSUFFICIENT_CURVE_SHARE = "insufficient_curve_share"
 
-# O-3 到達見込みステータス（M-3 の「順調」とは分離）
+# O-3 到達見込みステータス（M-3 の「順調」「要注意」とは名称・定義を分離）
 OUTLOOK_ON_TARGET = "目標達成見込み"
-OUTLOOK_IN_RANGE = "レンジ圏内（要注意）"
+OUTLOOK_IN_RANGE = "ボーダー（幅次第）"
 OUTLOOK_BELOW_TARGET = "目標未達見込み"
 OUTLOOK_UNAVAILABLE = "算出不可 / 対象外"
 

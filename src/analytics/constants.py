@@ -63,6 +63,9 @@ ALL_KNOWN_CHANNELS: tuple[str, ...] = (
     "Unassigned",
 )
 
+# 浮動小数点境界比較の許容誤差
+FLOAT_CMP_TOL: float = 1e-9
+
 # 目標進捗ペース判定しきい値（過去実績 U 字カーブ基準 S(p) に対する達成率比 R = A / S(p)）
 PACE_DELAY_THRESHOLD: float = 0.90
 PACE_WARNING_THRESHOLD: float = 0.95
@@ -99,13 +102,16 @@ BADGE_REFERENCE_CURVE = "【参考基準：過去実績カーブ】"
 BADGE_REFERENCE_LINEAR = "【参考基準：線形ペース（暫定）】"
 BADGE_MEASUREMENT_RATE = "【参考：GA4計測率】"
 BADGE_ESTIMATE = "【推定値】"
+BADGE_VERIFICATION = "【検証結果】"
 BADGE_REFERENCE_BENCHMARK = "【参考基準：過去募集回】"
-BADGE_REFERENCE_CROSS_COURSE = "【参考値：他講座】"
+BADGE_REFERENCE_CROSS_COURSE = "【参考基準：他講座】"
 
-# R-1 ファネル分析しきい値（Opus クロスレビュー合意・2026-12-06）
+# R-1 ファネル分析しきい値（Opus クロスレビュー合意・2026-12-06 / プロダクトレビュー調整・2026-12-12）
 FUNNEL_BENCHMARK_FLAT_THRESHOLD_PT: float = 0.02  # ±2.0pt 未満は「同水準」扱い
 FUNNEL_MIN_DENOMINATOR_POINT: int = 10  # 時系列ポイントの低母数ノイズ警告しきい値
 FUNNEL_MIN_BENCHMARK_DENOMINATOR: int = 30  # ベンチマーク比較の最低母数
+FUNNEL_VOLUME_CRITICAL_THRESHOLD: float = 0.70  # 入口ボリューム充足率 70% 未満は大幅不足（🔴）
+FUNNEL_VOLUME_WARNING_THRESHOLD: float = 0.95  # 入口ボリューム充足率 70〜95% 未満はやや不足（🟡）
 
 # R-3 前回募集比較の軸・指標定数
 COMPARE_AXIS_DAYS = "elapsed_days"
