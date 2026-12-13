@@ -7,8 +7,9 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 
-from src.alerts.config import resolve_alert_config_path
+from src.alerts.config import load_alert_config, resolve_alert_config_path
 from src.alerts.evaluator import evaluate_alerts_with_coverage
+from src.alerts.models import AlertRulesConfig
 from src.analytics.channel_metrics import DashboardAnalysisResult
 from src.analytics.forecast import BacktestReport, ForecastAnalysisResult
 from src.analytics.progress import ReferenceCurveModel
@@ -324,6 +325,17 @@ def _get_alert_config_token() -> tuple[str, int]:
     except OSError:
         mtime = 0
     return (str(cfg_path), mtime)
+
+
+@st.cache_data(show_spinner=False, max_entries=4)
+def _load_alert_config_impl(cfg_token: tuple[str, int]) -> AlertRulesConfig:
+    _ = cfg_token
+    return load_alert_config()
+
+
+def load_alert_config_cached() -> AlertRulesConfig:
+    """適用中のアラート設定（config/alert_rules.toml）を mtime トークン付きキャッシュで取得する。"""
+    return _load_alert_config_impl(_get_alert_config_token())
 
 
 @st.cache_data(show_spinner=False, max_entries=16)

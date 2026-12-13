@@ -1248,8 +1248,8 @@ def test_codex_tuning_review_regressions(tmp_path: Path) -> None:
     disabled_cfg = load_alert_config(disabled_toml)
     rules_df = build_rules_summary_df(disabled_cfg)
     ch_row = rules_df[rules_df["ルール"] == "チャネル別 CVR 急落（GA4）"].iloc[0]
-    assert "申込完了率：無効" in str(ch_row["Warning（週次・注意）"])
-    assert "フォーム遷移率（直近" in str(ch_row["Warning（週次・注意）"])
+    assert "申込完了率：無効" in str(ch_row["🟡 注意（週次確認）"])
+    assert "フォーム遷移率（直近" in str(ch_row["🟡 注意（週次確認）"])
 
 
 @pytest.mark.ui
@@ -1289,7 +1289,10 @@ def test_ui_alerts_page_dry_run_deep_dive_and_progress_banner(tmp_path: Path) ->
     assert not at.exception
     hist = load_alert_history(db_path)
     assert len(hist) >= 1
-    assert any("Critical" in ta.value for ta in at.text_area)
+    assert any("日次緊急アラート" in ta.value for ta in at.text_area)
+    assert any("緊急 1 件 / 注意" in ta.value for ta in at.text_area)
+    assert any("🔴 [緊急]" in ta.value for ta in at.text_area)
+    assert not any("Critical" in ta.value or "Warning" in ta.value for ta in at.text_area)
 
     # 3. CVR 急落イベントの深掘りボタンでファネル分析へ term_id 引き継ぎ遷移できること
     cvr_deep_btns = [
@@ -1306,6 +1309,59 @@ def test_ui_alerts_page_dry_run_deep_dive_and_progress_banner(tmp_path: Path) ->
     at_top.session_state["db_path"] = str(db_path)
     at_top.run()
     assert not at_top.exception
-    assert any("未確認の緊急アラート（Critical）" in e.value for e in at_top.error)
+    assert any("未確認の緊急アラートが" in e.value for e in at_top.error)
+
+
+def test_codex_polish_regressions_unack_dedup_and_dynamic_pace_note(tmp_path: Path) -> None:
+    """Codex 指摘 #2・#3 の回帰テスト（同一日昇格アラートの二重計上防止、TOML 閾値の動的説明生成）。"""
+    from src.alerts.models import AlertRulesConfig, PaceAlertConfig
+    from src.db.repository.alerts import insert_alert_history_records
+    from src.ui.components import format_pace_alert_threshold_note
+
+    # #3: 同一基準日・同一 fingerprint で warning -> critical 昇格しても最新 1 件のみカウントされること
+    db_path = tmp_path / "unack_dedup.db"
+    init_db(db_path)
+    base_rec = {
+        "reference_date": "2026-01-25",
+        "fingerprint": "pace:T1",
+        "rule_id": "pace_deviation",
+        "term_id": "T1",
+        "course_name": "講座1",
+        "scope_label": "講座全体",
+        "metric_name": "pace_index",
+        "metric_badge": "【参考基準】",
+        "summary_text": "ペース遅れ",
+        "delivery_mode": "pull_only",
+        "delivery_status": "recorded",
+        "acknowledged": False,
+    }
+    ids = insert_alert_history_records(
+        [
+            {**base_rec, "severity": "warning"},
+            {**base_rec, "severity": "critical"},
+        ],
+        db_path=db_path,
+    )
+    counts = count_unacknowledged_alerts(db_path, reference_date="2026-01-25")
+    assert counts == {"critical": 1, "warning": 0}
+
+    # 最新行が確認済みになれば、古い warning 行が unack でも 0 件になること
+    assert update_alert_acknowledged(ids[1], True, db_path=db_path) is True
+    assert count_unacknowledged_alerts(db_path, reference_date="2026-01-25") == {
+        "critical": 0,
+        "warning": 0,
+    }
+
+    # #2: TOML 設定値を変えると補足説明文に反映されること
+    custom_cfg = AlertRulesConfig(
+        pace=PaceAlertConfig(
+            critical_pace_index=0.75,
+            critical_near_deadline_days=7,
+            critical_near_deadline_pace_index=0.88,
+        )
+    )
+    note = format_pace_alert_threshold_note(custom_cfg)
+    assert "R<0.75" in note
+    assert "締切7日以内 R<0.88" in note
 
 

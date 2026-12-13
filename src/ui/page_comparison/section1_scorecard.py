@@ -107,12 +107,34 @@ def _render_scorecard_notices(res: TermComparisonResult, pair: ComparisonSnapsho
         fin = res.final_snapshot
         fc, fp = fin.cur, fin.prev
         days_diff_txt = f"{abs(res.total_days_diff)} 日{'短い' if res.total_days_diff < 0 else '長い'}"
-        st.info(
-            f"**募集日数差の補足（今期 {cur.total_days} 日 vs 前回 {prev.total_days} 日：今期が {days_diff_txt}）**  \n"
-            f"締切時の **最終実績** 同士で比べると、実申込数は **{fmt_int(fc.cum_apps)} 件 vs {fmt_int(fp.cum_apps)} 件（{fmt_signed_int(fin.diff_apps)} 件 / {_fmt_signed_pct(fin.apps_change_rate, 1)}）**、"
-            f"達成率は **{fmt_pct(fc.achievement_rate, 1)} vs {fmt_pct(fp.achievement_rate, 1)}（{fmt_signed_pct_pt(fin.diff_achievement_pt, 1)}）**、"
-            f"広告費は **{fmt_jpy(fc.cum_ad_cost)}（予算 {fmt_pct(fc.budget_utilization, 1)}） vs {fmt_jpy(fp.cum_ad_cost)}（予算 {fmt_pct(fp.budget_utilization, 1)}）** です。"
-        )
+        if (
+            fc.cum_apps is None
+            or fp.cum_apps is None
+            or fc.apps_missing_days > 0
+            or fp.apps_missing_days > 0
+        ):
+            st.info(
+                f"**最終実績で比較（募集日数差の補足：今期 {cur.total_days} 日 vs 前回 {prev.total_days} 日・今期が {days_diff_txt}）**  \n"
+                f"締切時の **最終実績** は申込データに未取得・欠損（今期 {fc.apps_missing_days} 日／前回 {fp.apps_missing_days} 日）を含むため、"
+                "最終申込数・達成率の比較は保留しています。"
+            )
+        else:
+            cur_ad_txt = (
+                LABEL_MISSING
+                if fc.ad_cost_is_missing
+                else f"{fmt_jpy(fc.cum_ad_cost)}（予算 {fmt_pct(fc.budget_utilization, 1)}）"
+            )
+            prev_ad_txt = (
+                LABEL_MISSING
+                if fp.ad_cost_is_missing
+                else f"{fmt_jpy(fp.cum_ad_cost)}（予算 {fmt_pct(fp.budget_utilization, 1)}）"
+            )
+            st.info(
+                f"**最終実績で比較（募集日数差の補足：今期 {cur.total_days} 日 vs 前回 {prev.total_days} 日・今期が {days_diff_txt}）**  \n"
+                f"締切時の **最終実績** 同士で比べると、実申込数は **{fmt_int(fc.cum_apps)} 件 vs {fmt_int(fp.cum_apps)} 件（{fmt_signed_int(fin.diff_apps)} 件 / {_fmt_signed_pct(fin.apps_change_rate, 1)}）**、"
+                f"達成率は **{fmt_pct(fc.achievement_rate, 1)} vs {fmt_pct(fp.achievement_rate, 1)}（{fmt_signed_pct_pt(fin.diff_achievement_pt, 1)}）**、"
+                f"広告費は **{cur_ad_txt} vs {prev_ad_txt}** です。"
+            )
 
     missing_notes: list[str] = []
     if c.ad_missing_days > 0:
@@ -133,13 +155,14 @@ def _render_section1_scorecard(res: TermComparisonResult) -> None:
     prev = res.previous
     assert prev is not None
 
+    pair = res.common_snapshot
+    day_tag = f"Day {pair.cur.day} 時点で比較" if pair is not None else "募集開始前"
     render_section_header(
-        title=f"1. いまの勝敗：前回と比べて勝っているか？（{cur.course_name}｜{cur.term_id} vs 前回 {prev.term_id}）",
+        title=f"1. いまの勝敗（{day_tag}）：前回と比べて勝っているか？（{cur.course_name}｜{cur.term_id} vs 前回 {prev.term_id}）",
         badges=[BADGE_ACTUAL, BADGE_GA4, BADGE_AD_ACTUAL],
         box_variant="actual",
     )
 
-    pair = res.common_snapshot
     if pair is None:
         st.info(
             f"選択中の募集回（{cur.term_id}）は募集開始前（開始予定：{cur.recruitment_start}）のため、"

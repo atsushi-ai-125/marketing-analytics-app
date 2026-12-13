@@ -28,6 +28,7 @@ from src.analytics.forecast import (
     OUTLOOK_ON_TARGET,
     OUTLOOK_UNAVAILABLE,
     TermForecastResult,
+    is_at_least,
 )
 from src.ui.components import (
     fmt_int,
@@ -44,14 +45,25 @@ OUTLOOK_BADGE_MAP: dict[str, str] = {
 }
 
 AXIS_SHORT_LABELS: dict[str, str] = {
-    EVAL_AXIS_EXPANDING: "時系列順（主）",
-    EVAL_AXIS_LOO: "LOO（1回抜き）",
-    EVAL_AXIS_LOCO: "LOCO（講座抜き）",
+    EVAL_AXIS_EXPANDING: "時系列順（主評価）",
+    EVAL_AXIS_LOO: "1回抜き検証（LOO）",
+    EVAL_AXIS_LOCO: "別講座検証（LOCO）",
 }
 
 
 def format_outlook_badge(outlook_status: str) -> str:
     return OUTLOOK_BADGE_MAP.get(outlook_status, outlook_status)
+
+
+def _has_downside_risk(res: TermForecastResult) -> bool:
+    """達成見込み講座で過去形状の幅下限が目標を下回る（下振れ未達リスク）かを誤差許容で判定する。"""
+    return (
+        res.outlook_status == OUTLOOK_ON_TARGET
+        and res.range_available
+        and res.range_low is not None
+        and res.target_applications > 0
+        and not is_at_least(res.range_low, float(res.target_applications))
+    )
 
 
 def evaluate_forecast_banner(analysis: ForecastAnalysisResult) -> tuple[str, str, str]:
@@ -78,8 +90,8 @@ def evaluate_forecast_banner(analysis: ForecastAnalysisResult) -> tuple[str, str
             f"🔴 {top.course_name}（{top.term_id}）{extra}が目標未達見込みです（基準日 {analysis.reference_date}）",
             (
                 f"最優先 {top.term_id}：着地見込み {fmt_int(top.point_forecast)} 件【推定値】"
-                f"（目標差 {gap_txt} 件 / 達成率見込み {fmt_pct(top.forecast_achievement_rate, 1)}）。"
-                "詳細推移・ファネル分析で要因を確認してください。"
+                f"（着地過不足 {gap_txt} 件 / 達成率見込み {fmt_pct(top.forecast_achievement_rate, 1)}）。"
+                "チャネル別ダッシュボード・ファネル分析で要因を確認してください。"
             ),
         )
     if in_range:
@@ -87,24 +99,30 @@ def evaluate_forecast_banner(analysis: ForecastAnalysisResult) -> tuple[str, str
         gap_txt = fmt_signed_int(top.forecast_minus_target)
         extra = f"ほか {len(in_range) - 1} 講座" if len(in_range) > 1 else ""
         range_reason = (
-            "過去形状レンジ上限では目標圏内です。"
+            "過去形状の幅上限では目標圏内です。"
             if top.range_available
-            else "シナリオ幅は算出不可（有効参照回不足）ですが、点予測が目標の 95% 以上のため要注意です。"
+            else "シナリオ幅は算出不可（有効参照回不足）ですが、標準予測が目標の 95% 以上のためボーダー判定です。"
         )
         return (
             "warning",
-            f"🟡 {top.course_name}（{top.term_id}）{extra}がレンジ圏内（要注意）です（基準日 {analysis.reference_date}）",
+            f"🟡 {top.course_name}（{top.term_id}）{extra}がボーダー（幅次第）です（基準日 {analysis.reference_date}）",
             (
-                f"標準予測は目標未満（目標差 {gap_txt} 件【推定値】）。{range_reason}"
+                f"標準予測は目標未満（着地過不足 {gap_txt} 件【推定値】）。{range_reason}"
                 "残期間ペースとチャネル状況を確認してください。"
             ),
         )
     if on_target:
         unavail_note = f"（未判定・算出不可 {len(unavail)} 講座あり）" if unavail else ""
+        downside_terms = [r.term_id for r in on_target if _has_downside_risk(r)]
+        downside_note = (
+            f"※ ただし {', '.join(downside_terms)} は過去形状の幅下限が目標を下回るため、下振れ時は未達リスクがあります。"
+            if downside_terms
+            else ""
+        )
         return (
             "ok",
             f"🟢 判定可能な募集中 {len(on_target)} 講座はすべて目標達成見込みです{unavail_note}",
-            f"基準日 {analysis.reference_date} 時点の推定値です。下の推移グラフでシナリオ幅と残期間の積み上げを確認できます。",
+            f"基準日 {analysis.reference_date} 時点の推定値です。{downside_note}下の推移グラフで過去形状の幅と残期間の積み上げを確認できます。",
         )
 
     return (
@@ -169,27 +187,23 @@ def build_active_forecast_table(active_results: tuple[TermForecastResult, ...]) 
     """募集中講座の着地見込み一覧テーブルを生成する（簡潔列名・横スクロール抑制）。"""
     rows: list[dict[str, object]] = []
     for r in active_results:
-        model_txt = (
-            "線形FB(暫定)"
-            if r.uses_linear_fallback
-            else (r.applied_model if r.applied_model else "—")
-        )
+        outlook_txt = format_outlook_badge(r.outlook_status)
+        if _has_downside_risk(r):
+            outlook_txt = f"{outlook_txt} (下振れ注意)"
         rows.append(
             {
-                "到達見込み": format_outlook_badge(r.outlook_status),
+                "到達見込み": outlook_txt,
                 "講座・募集回": f"{r.course_name} ({r.term_id})",
-                "経過(残)": f"{fmt_pct(r.elapsed_ratio, 1)} (残{r.remaining_days}日)",
-                "目標": f"{fmt_int(r.target_applications)} 件",
-                "確定実績": _fmt_actual_cell(r),
+                "経過(残日)": f"{fmt_pct(r.elapsed_ratio, 1)} (残{r.remaining_days}日)",
+                "実績 / 目標": f"{_fmt_actual_cell(r)} / {fmt_int(r.target_applications)} 件",
                 "着地見込み": format_forecast_value_cell(r),
-                "シナリオ幅": format_range_cell(r),
-                "目標差": (
+                "過去形状の幅": format_range_cell(r),
+                "着地過不足": (
                     f"{fmt_signed_int(r.forecast_minus_target)} 件"
                     if r.forecast_minus_target is not None
                     else "—"
                 ),
                 "見込み率": fmt_pct(r.forecast_achievement_rate, 1),
-                "モデル": model_txt,
             }
         )
     return pd.DataFrame(rows)
@@ -223,14 +237,14 @@ def render_forecast_kpi_cards(res: TermForecastResult) -> None:
         "線形外挿（暫定）"
         if res.uses_linear_fallback
         else (
-            f"モデル {res.applied_model}（参照 {len(res.reference_term_ids)} 回）"
+            f"標準カーブ（過去 {len(res.reference_term_ids)} 回参照）"
             if res.applied_model
             else "予測保留"
         )
     )
     range_txt = format_range_cell(res)
     range_sub = (
-        f"有効 {len(res.valid_range_term_ids)} 回 / 除外 {len(res.excluded_range_terms)} 回"
+        f"過去 {len(res.valid_range_term_ids)} 回の推移形状から算出（除外 {len(res.excluded_range_terms)} 回）"
         if res.range_available
         else ("完了回不足のため非表示" if res.status == FORECAST_STATUS_OK else "算出不可")
     )
@@ -241,12 +255,14 @@ def render_forecast_kpi_cards(res: TermForecastResult) -> None:
     )
     ach_txt = fmt_pct(res.forecast_achievement_rate, 1)
     outlook_sub = format_outlook_badge(res.outlook_status)
+    if _has_downside_risk(res):
+        outlook_sub = f"{outlook_sub}（下振れ時は未達注意）"
 
     cards = [
         (c1, "確定実績", BADGE_ACTUAL, actual_txt, actual_sub, False),
         (c2, "着地見込み", BADGE_ESTIMATE, point_txt, model_sub, True),
-        (c3, "シナリオ幅 (R-A)", BADGE_ESTIMATE, range_txt, range_sub, True),
-        (c4, "見込み − 目標", BADGE_ESTIMATE, gap_txt, "プラスが目標超過見込み", True),
+        (c3, "過去形状の幅", BADGE_ESTIMATE, range_txt, range_sub, True),
+        (c4, "着地過不足（見込み−目標）", BADGE_ESTIMATE, gap_txt, "プラスが目標超過見込み", True),
         (c5, "見込み達成率", BADGE_ESTIMATE, ach_txt, outlook_sub, True),
     ]
     for col, title, badge, val, sub, is_est in cards:
@@ -291,12 +307,44 @@ def build_backtest_summary_table(report: BacktestReport) -> pd.DataFrame:
                 {
                     "評価軸": AXIS_SHORT_LABELS.get(axis, axis),
                     "経過時点": f"{int(ratio * 100)}%",
-                    "共通件数": f"{s.common_cases}/{s.total_cases} (線形FB {s.linear_fallback_cases})",
-                    "MAPE (平均誤差率)": fmt_pct(s.mape, 1),
-                    "MAE (平均誤差件数)": f"{s.mae:,.1f} 件" if s.mae is not None else "—",
-                    "R-A 的中": range_txt,
-                    "対線形外挿(M0a)改善": skill_txt,
-                    "目標達成一致": tgt_txt,
+                    "検証件数": f"{s.common_cases}/{s.total_cases} (線形暫定 {s.linear_fallback_cases})",
+                    "平均誤差率": fmt_pct(s.mape, 1),
+                    "平均誤差件数": f"{s.mae:,.1f} 件" if s.mae is not None else "—",
+                    "幅の的中率": range_txt,
+                    "単純線形比の改善": skill_txt,
+                    "目標達成一致率": tgt_txt,
                 }
             )
     return pd.DataFrame(rows)
+
+
+def format_backtest_headline_summary(report: BacktestReport) -> str:
+    """時系列順（主評価）の総合精度を 1 行の業務要約文にまとめる。"""
+    overall = next(
+        (
+            item
+            for item in report.summaries
+            if item.eval_axis == EVAL_AXIS_EXPANDING
+            and item.nominal_ratio is None
+            and item.model_name == MODEL_M1
+        ),
+        None,
+    )
+    if overall is None or overall.common_cases == 0:
+        return f"対象完了回（{len(report.evaluated_term_ids)} 回）の検証結果を表示しています。"
+    mape_txt = fmt_pct(overall.mape, 1)
+    cov_txt = (
+        f"{overall.range_hit_cases}/{overall.range_calculable_cases}（{fmt_pct(overall.range_coverage, 0)}）"
+        if overall.range_calculable_cases > 0
+        else "算出なし"
+    )
+    tgt_txt = (
+        f"{overall.target_match_cases}/{overall.target_eval_cases}（{fmt_pct(overall.target_match_rate, 0)}）"
+        if overall.target_eval_cases > 0
+        else "—"
+    )
+    return (
+        f"過去 {len(report.evaluated_term_ids)} 回の時系列順検証（主評価）："
+        f"**平均誤差率 {mape_txt}** ／ **幅の的中率 {cov_txt}** ／ **目標達成一致率 {tgt_txt}**"
+        "（※ 完了回が少ないため、幅は狭く出やすく外的要因によるブレは含みません）"
+    )

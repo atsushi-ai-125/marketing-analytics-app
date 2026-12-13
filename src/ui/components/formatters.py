@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import pandas as pd
 
-from src.analytics.constants import GRANULARITY_ROLLING_7D, GRANULARITY_WEEKLY
+from src.analytics.constants import (
+    GRANULARITY_ROLLING_7D,
+    GRANULARITY_WEEKLY,
+    PACE_DELAY_THRESHOLD,
+)
 from src.ui.components.styles import STATUS_BADGE_MAP
+
+if TYPE_CHECKING:
+    from src.alerts.models import AlertRulesConfig
 
 
 def fmt_int(value: object, missing: str = "—") -> str:
@@ -50,6 +59,16 @@ def fmt_float(value: object, digits: int = 1, suffix: str = "", missing: str = "
 
 def fmt_status_badge(status: str) -> str:
     return STATUS_BADGE_MAP.get(status, status)
+
+
+def format_pace_alert_threshold_note(cfg: AlertRulesConfig) -> str:
+    """目標進捗一覧とアラート画面で共有する、目標ペース緊急通知基準の補足文を生成する。"""
+    p = cfg.pace
+    return (
+        f"目標ペース「緊急」の通知基準は R<{p.critical_pace_index:.2f}"
+        f"（締切{p.critical_near_deadline_days}日以内 R<{p.critical_near_deadline_pace_index:.2f}）です"
+        f"（目標進捗一覧の 🔴 遅れは R<{PACE_DELAY_THRESHOLD:.2f}／通知疲れ防止のため別設定）。"
+    )
 
 
 def granularity_suffix(granularity: str, is_sessions: bool = False) -> str:

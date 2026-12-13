@@ -47,7 +47,7 @@ def _render_edit_lock_header(
     if status_info.is_completed:
         st.warning(
             "この募集回は **募集終了済み** です。目標申込数や募集期間を変更すると、"
-            "他講座の進捗判定に使う基準カーブ S(p) や前回募集比較（R-3）の結果に影響します。"
+            "他講座の進捗判定に使う基準カーブ S(p) や前回募集比較の結果に影響します。"
         )
         unlock_completed = st.checkbox(
             "終了済みの募集回を編集する（他講座の判定・比較へ影響する可能性を理解してロック解除）",

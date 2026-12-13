@@ -74,7 +74,7 @@ def render_page_import(
     """画面 3：データ取り込み・検証画面を描画する。"""
     st.title("📥 データ取り込み・検証")
 
-    c_info, c_shortcut = st.columns([4, 1])
+    c_info, c_shortcut = st.columns([3.5, 1.3])
     with c_info:
         st.info(
             "**運用手順（3 ステップ）**  \n"
@@ -85,7 +85,7 @@ def render_page_import(
         )
     with c_shortcut:
         if on_go_master is not None:
-            if st.button("⚙️ 講座・目標管理を開く", width="stretch", key="import_go_master_btn"):
+            if st.button("⚙️ 講座・目標管理へ", width="stretch", key="import_go_master_btn"):
                 on_go_master()
                 st.rerun()
 

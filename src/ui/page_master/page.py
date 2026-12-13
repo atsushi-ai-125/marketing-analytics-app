@@ -74,8 +74,9 @@ def _build_overview_display_df(
             "講座名": overview_df["course_name"],
             "募集回ID": overview_df["term_id"],
             "募集回名称": overview_df["term_name"],
-            "募集開始": overview_df["recruitment_start"],
-            "募集終了": overview_df["recruitment_end"],
+            "募集期間": overview_df["recruitment_start"].astype(str)
+            + " 〜 "
+            + overview_df["recruitment_end"].astype(str),
             "開講日": overview_df["course_start"],
             "目標": overview_df["target_applications"].map(fmt_int),
             "広告予算": overview_df["ad_budget_jpy"].map(fmt_jpy),

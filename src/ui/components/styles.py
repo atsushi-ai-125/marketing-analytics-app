@@ -19,6 +19,7 @@ from src.analytics.constants import (
     BADGE_REFERENCE_CROSS_COURSE,
     BADGE_REFERENCE_CURVE,
     BADGE_REFERENCE_LINEAR,
+    BADGE_VERIFICATION,
     STATUS_ACHIEVED,
     STATUS_DELAYED,
     STATUS_INDETERMINATE,
@@ -46,6 +47,7 @@ BADGE_STYLES: dict[str, tuple[str, str, str]] = {
     BADGE_REFERENCE_BENCHMARK: ("#475569", "#ffffff", "1px dashed #64748b"),
     BADGE_REFERENCE_CROSS_COURSE: ("#475569", "#ffffff", "1px dashed #64748b"),
     BADGE_ESTIMATE: ("#475569", "#ffffff", "1px dashed #475569"),
+    BADGE_VERIFICATION: ("#334155", "#f8fafc", "1px solid #94a3b8"),
 }
 
 STATUS_BADGE_MAP: dict[str, str] = {

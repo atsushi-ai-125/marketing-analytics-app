@@ -194,18 +194,18 @@ def _render_benchmark_mode_selector(
         bench_options = ["previous_term", "completed_all", "none"]
         bench_labels = {
             "previous_term": f"前回募集回（{prev_tid}）",
-            "completed_all": "完了済み他募集回の合算平均【参考値】",
+            "completed_all": "完了済み他募集回の合算平均【参考基準】",
             "none": "比較基準なし",
         }
     else:
         st.info(
             f"ℹ️ {course_name}（{term_id}）には同一講座の前回募集データがありません。"
-            "必要に応じて「完了済み他募集回の合算平均【参考値】」を比較基準に選択できます。"
+            "必要に応じて「完了済み他募集回の合算平均【参考基準】」を比較基準に選択できます。"
         )
         bench_options = ["none", "completed_all"]
         bench_labels = {
             "none": "比較基準なし（前回募集なし）",
-            "completed_all": "完了済み他募集回の合算平均【参考値】",
+            "completed_all": "完了済み他募集回の合算平均【参考基準】",
         }
 
     return st.radio(

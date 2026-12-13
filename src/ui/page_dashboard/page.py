@@ -281,7 +281,7 @@ def render_page_dashboard(
     on_open_funnel: Callable[[str], None] | None = None,
 ) -> None:
     """画面 2：流入チャネル別時系列ダッシュボードを描画する。"""
-    st.title("📈 流入チャネル別 時系列ダッシュボード")
+    st.title("📈 チャネル別ダッシュボード（流入・申込率・広告費）")
 
     db_path = get_active_db_path()
     ctx = load_sidebar_context_cached(str(db_path))

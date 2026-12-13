@@ -131,7 +131,7 @@ def _render_top_filter_options_row(
     with opt_r:
         if on_open_dashboard is not None:
             if st.button(
-                "📈 M-2 ダッシュボードへ",
+                "📈 チャネル別ダッシュボードへ",
                 key="funnel_go_dashboard_btn",
                 width="stretch",
             ):
