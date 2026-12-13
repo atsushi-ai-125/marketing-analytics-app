@@ -7,6 +7,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pandas as pd
 
+from src.analytics.constants import FLOAT_CMP_TOL
 from src.analytics.forecast.models import (
     APPS_STATE_COMPLETE,
     APPS_STATE_MISSING,
@@ -172,9 +173,6 @@ def build_forecast_reference_curve(
         uses_linear_fallback=False,
         excluded_terms=tuple(sorted(excluded_terms)),
     )
-
-
-FLOAT_CMP_TOL = 1e-9
 
 
 def is_at_least(value: float, threshold: float, tol: float = FLOAT_CMP_TOL) -> bool:

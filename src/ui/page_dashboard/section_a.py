@@ -10,6 +10,7 @@ from src.analytics.constants import (
     BADGE_ACTUAL,
     BADGE_ACTUAL_X_GA4,
     BADGE_AD_ACTUAL,
+    BADGE_GA4,
     BADGE_MEASUREMENT_RATE,
     LABEL_MISSING,
     LABEL_NOT_CALCULABLE,
@@ -140,7 +141,7 @@ def _render_section_a(
     _render_section_a_alerts(res, period_label, rec_start, rec_end)
     render_section_header(
         title=f"1. 講座全体の成績（{course_name} / {selected_term_id}｜{period_label}｜全チャネル合計）",
-        badges=[BADGE_ACTUAL, BADGE_ACTUAL_X_GA4, BADGE_AD_ACTUAL],
+        badges=[BADGE_ACTUAL, BADGE_GA4, BADGE_ACTUAL_X_GA4, BADGE_AD_ACTUAL],
         box_variant="actual",
     )
 
@@ -157,9 +158,9 @@ def _render_section_a(
     )
     sess_display = fmt_int(res.overall.total_sessions) if res.overall.has_ga4_data else "未取得（—）"
     k2.metric(
-        "合計セッション【GA4】",
+        "合計セッション",
         sess_display,
-        help="選択期間・全流入チャネル合計の GA4 セッション数（LP 到達）。GA4 未取得の場合は未取得（—）と表示します。",
+        help="選択期間・全流入チャネル合計の GA4 セッション数（LP 到達・GA4計測値）。GA4 未取得の場合は未取得（—）と表示します。",
     )
     k3.metric(
         "全体実申込 CVR",

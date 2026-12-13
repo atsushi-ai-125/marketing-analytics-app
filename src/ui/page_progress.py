@@ -37,7 +37,9 @@ from src.ui.components import (
     fmt_signed_int,
     fmt_signed_pct_pt,
     fmt_status_badge,
+    format_pace_alert_threshold_note,
     get_active_db_path,
+    load_alert_config_cached,
     load_forecast_analysis_cached,
     load_progress_analysis_cached,
     load_sidebar_context_cached,
@@ -91,21 +93,26 @@ def _build_display_table(
         ad_is_missing = bool(getattr(r, "ad_cost_is_missing", False))
         ad_missing = int(getattr(r, "ad_missing_days", 0) or 0)
 
+        actual_txt = _fmt_apps_cell(r.actual_applications, apps_no_data, apps_missing)
+        ach_txt = (
+            "未取得（—）"
+            if apps_no_data
+            else f"{fmt_pct(r.achievement_rate, 1)} ({fmt_signed_int(r.gap_applications)}件)"
+        )
         row: dict[str, object] = {
             "判定": fmt_status_badge(str(r.status)),
             "講座・募集回": f"{r.course_name} ({r.term_id})",
-            "目標": fmt_int(r.target_applications),
-            "実申込": _fmt_apps_cell(r.actual_applications, apps_no_data, apps_missing),
-            "目標差": "—" if apps_no_data else fmt_signed_int(r.gap_applications),
-            "達成率": "未取得（—）" if apps_no_data else fmt_pct(r.achievement_rate, 1),
+            "実申込 / 目標": f"{actual_txt} / {fmt_int(r.target_applications)}",
+            "達成率 (差:件)": ach_txt,
         }
         if is_active:
-            row["経過 (残日数)"] = f"{fmt_pct(r.elapsed_ratio, 1)} (残{int(r.remaining_days)}日)"
-            row["参考基準"] = fmt_pct(r.expected_achievement_rate, 1)
-            row["基準差"] = fmt_signed_pct_pt(r.expected_gap_pt, 1)
-            row["指数 R"] = fmt_float(r.pace_index, 2)
-            row["必要/日"] = fmt_float(r.required_daily_pace, 1, " 件")
-            row["直近7日/日"] = fmt_float(r.recent_7d_avg, 1, " 件")
+            row["経過 (残日)"] = f"{fmt_pct(r.elapsed_ratio, 1)} (残{int(r.remaining_days)}日)"
+            row["参考基準 (R)"] = (
+                f"{fmt_pct(r.expected_achievement_rate, 1)} (R={fmt_float(r.pace_index, 2)})"
+            )
+            row["必要/7日(件/日)"] = (
+                f"{fmt_float(r.required_daily_pace, 1)} / {fmt_float(r.recent_7d_avg, 1)}"
+            )
             if forecast_by_term is not None:
                 row["着地見込み【推定】"] = format_progress_forecast_cell(
                     forecast_by_term.get(str(r.term_id))
@@ -194,7 +201,7 @@ def render_page_progress(
     on_open_alerts: Callable[[], None] | None = None,
 ) -> None:
     """画面 1：目標進捗一覧を描画する。"""
-    st.title("📊 目標進捗・ギャップ一覧")
+    st.title("📊 目標進捗一覧（進捗・ギャップ確認）")
 
     db_path = get_active_db_path()
     ctx = load_sidebar_context_cached(str(db_path))
@@ -225,7 +232,7 @@ def render_page_progress(
         c_al_msg, c_al_btn = st.columns([4.2, 1.4])
         with c_al_msg:
             st.error(
-                f"🔔 未確認の緊急アラート（Critical）が **{alert_counts['critical']} 件** あります（基準日 {ref_date}）。"
+                f"🔔 未確認の緊急アラートが **{alert_counts['critical']} 件** あります（基準日 {ref_date}）。"
             )
         with c_al_btn:
             if on_open_alerts is not None and st.button(
@@ -277,10 +284,16 @@ def render_page_progress(
     ref_badge = (
         BADGE_REFERENCE_LINEAR if curve_model.uses_linear_fallback else BADGE_REFERENCE_CURVE
     )
+    alert_cfg = load_alert_config_cached()
+    threshold_rule_note = (
+        f"判定：R＝達成率÷参考基準（🔴 {PACE_DELAY_THRESHOLD:.2f} 未満＝遅れ ／ "
+        f"🟡 {PACE_WARNING_THRESHOLD:.2f} 未満＝要注意 ／ 🟢 {PACE_WARNING_THRESHOLD:.2f} 以上＝順調）。"
+        f"※ {format_pace_alert_threshold_note(alert_cfg)}"
+    )
     sec_note = (
-        "実申込は申込システム確定実数、参考基準は有効な完了済み募集回が 0 件のため線形ペース（経過割合＝期待達成率）を暫定適用しています。"
+        f"実申込は申込システム確定実数、参考基準は完了済み 0 件のため線形ペース（暫定）。{threshold_rule_note}"
         if curve_model.uses_linear_fallback
-        else f"実申込は申込システム確定実数、参考基準は完了済み {curve_model.sample_count} 募集回の中央累積カーブです。"
+        else f"実申込は申込システム確定実数、参考基準は完了済み {curve_model.sample_count} 募集回の中央累積カーブ。{threshold_rule_note}"
     )
     with st.container(border=True, key="card_progress_active"):
         render_section_header(
@@ -354,7 +367,7 @@ def render_page_progress(
                 )
             with col_btn_dash:
                 st.markdown("<div style='height:28px;'></div>", unsafe_allow_html=True)
-                if st.button("📈 詳細推移 →", type="primary", width="stretch"):
+                if st.button("📈 チャネル別ダッシュボード →", type="primary", width="stretch"):
                     on_open_dashboard(all_term_ids[chosen_idx])
                     st.rerun()
             if col_btn_cmp is not None and on_open_comparison is not None:
@@ -372,7 +385,7 @@ def render_page_progress(
                 popover_md=(
                     "- **色の意味**：🔴 遅れ（参考基準比 -10% 超）／ 🟡 要注意（-5%〜-10%）／ 🟢 順調（-5% 以内）。\n"
                     "- **U 字型推移の注意**：申込は開始直後と締切直前に伸びるため、順調な講座でも中盤では直近 7 日平均が必要日次ペースを下回ることがあります。\n"
-                    "- **次のアクション**：遅れている講座を選択して「📈 選択講座の詳細推移を見る」またはサイドバーの「🔍 ファネル分析」へ進み、人数不足・申込率低下・CPA 高騰のいずれが原因かを切り分けます。"
+                    "- **次のアクション**：遅れている講座を選択して「📈 チャネル別ダッシュボード →」またはサイドバーの「🔍 ファネル分析」へ進み、人数不足・申込率低下・CPA 高騰のいずれが原因かを切り分けます。"
                 ),
             )
 

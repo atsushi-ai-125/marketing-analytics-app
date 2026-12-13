@@ -90,13 +90,13 @@ def build_slack_payload(
     if mode == MODE_WEEKLY:
         mode_title = "週次アラートダイジェスト"
     elif mode == MODE_DAILY:
-        mode_title = "日次緊急アラート（Critical）"
+        mode_title = "日次緊急アラート"
     else:
         mode_title = "アラート点検レポート"
 
     header_text = f"マーケ数値管理App｜{mode_title}（基準日: {reference_date}）"
     summary_line = (
-        f"検知件数: Critical {crit_cnt} 件 / Warning {warn_cnt} 件（合計 {len(events)} 件）"
+        f"検知件数: 緊急 {crit_cnt} 件 / 注意 {warn_cnt} 件（合計 {len(events)} 件）"
     )
 
     blocks: list[dict[str, Any]] = [
@@ -123,7 +123,7 @@ def build_slack_payload(
     else:
         shown = list(events[:MAX_SLACK_DETAIL_EVENTS])
         for ev in shown:
-            icon = "🔴 [Critical]" if ev.severity == SEVERITY_CRITICAL else "🟡 [Warning]"
+            icon = "🔴 [緊急]" if ev.severity == SEVERITY_CRITICAL else "🟡 [注意]"
             esc_tag = " 【悪化昇格】" if ev.fingerprint in escalated_set else ""
             rule_label = RULE_LABELS.get(ev.rule_id, ev.rule_id)
             title_line = f"{icon}{esc_tag} *{ev.course_name}（{ev.term_id}）*｜{rule_label}"

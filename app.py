@@ -34,11 +34,11 @@ PAGE_MASTER = "⚙️ 講座・目標管理"
 
 ANALYSIS_PAGES = [
     PAGE_PROGRESS,
-    PAGE_DASHBOARD,
-    PAGE_FUNNEL,
-    PAGE_COMPARISON,
-    PAGE_FORECAST,
     PAGE_ALERTS,
+    PAGE_FORECAST,
+    PAGE_FUNNEL,
+    PAGE_DASHBOARD,
+    PAGE_COMPARISON,
 ]
 MANAGE_PAGES = [PAGE_IMPORT, PAGE_MASTER]
 NAV_PAGES = ANALYSIS_PAGES + MANAGE_PAGES
@@ -110,6 +110,7 @@ def main() -> None:
         st.caption("講座 LP マーケティング数値 一元管理ダッシュボード")
 
         st.markdown("**📊 分析・確認**")
+        st.caption("上 3 つ：気づく ／ 下 3 つ：原因を調べる")
         st.radio(
             "分析・確認メニュー",
             options=ANALYSIS_PAGES,

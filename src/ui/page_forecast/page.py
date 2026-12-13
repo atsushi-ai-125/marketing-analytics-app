@@ -6,7 +6,7 @@ from typing import Callable
 
 import streamlit as st
 
-from src.analytics.constants import BADGE_ACTUAL, BADGE_ESTIMATE
+from src.analytics.constants import BADGE_ACTUAL, BADGE_ESTIMATE, BADGE_VERIFICATION
 from src.analytics.forecast import (
     FORECAST_STATUS_OK,
     ForecastAnalysisResult,
@@ -29,6 +29,7 @@ from src.ui.page_forecast.helpers import (
     build_active_forecast_table,
     build_backtest_summary_table,
     evaluate_forecast_banner,
+    format_backtest_headline_summary,
     format_outlook_badge,
     render_forecast_kpi_cards,
 )
@@ -107,10 +108,10 @@ def _render_section1_overview(
         elif selected_res.uses_linear_fallback:
             st.info(f"ℹ️ **暫定線形外挿**：{selected_res.fallback_reason}")
 
-        col_sp, col_dash, col_fun = st.columns([3.0, 1.4, 1.4])
+        col_sp, col_dash, col_fun = st.columns([2.6, 1.8, 1.4])
         with col_dash:
             if on_open_dashboard is not None and st.button(
-                "📈 詳細推移 →",
+                "📈 チャネル別ダッシュボード →",
                 type="primary",
                 width="stretch",
                 key="forecast_open_dashboard_btn",
@@ -131,12 +132,14 @@ def _render_section1_overview(
         excl_cnt = len(analysis.excluded_reference_terms)
         render_section_footer(
             short_note=(
-                f"基準日 {ref_date} ｜ 確定実績は申込システム実測、着地見込み・シナリオ幅は推定値（参照完了回 {ref_cnt} 回・除外 {excl_cnt} 回、欠損日 0 補完なし）。"
+                f"基準日 {ref_date} ｜ 確定実績は申込システム実測、着地見込み・過去形状の幅は推定値"
+                f"（参照完了回 {ref_cnt} 回・除外 {excl_cnt} 回、欠損日 0 補完なし）。"
+                "※ 過去形状の幅は過去の推移形のみから算出した目安であり、広告・告知などの外的要因によるブレは含みません。"
             ),
             popover_label="❓ 判定・用語の補足",
             popover_md=(
-                "- **到達見込みの区分（O-3 独自）**：🟢 目標達成見込み（点予測 ≥ 目標）／ 🟡 レンジ圏内（点予測 < 目標 かつ シナリオ上限 ≥ 目標、レンジ不可時は達成率 95% 以上）／ 🔴 目標未達見込み。\n"
-                "- **M-3「順調」との違い**：M-3 の「順調」は過去ペース比 R ≥ 0.95 であり目標 100% 達成を保証しません。本画面では目標件数との差（見込み − 目標）を直接判定します。\n"
+                "- **到達見込みの区分（着地予測独自）**：🟢 目標達成見込み（標準予測 ≥ 目標）／ 🟡 ボーダー（幅次第：標準予測 < 目標 かつ 幅上限 ≥ 目標、幅算出不可時は達成率 95% 以上）／ 🔴 目標未達見込み。\n"
+                "- **目標進捗一覧との違い**：目標進捗一覧の「順調」は過去ペース比 R ≥ 0.95 であり目標 100% 達成を保証しません。本画面では締切時の目標過不足（見込み − 目標）を直接判定します。\n"
                 "- **ガード条件**：データ未取得・欠損日あり・経過 7 日未満または 10% 未満・実績 0 件・カーブ累積シェア 2% 未満の場合は無理に点予測を出しません。"
             ),
         )
@@ -159,17 +162,17 @@ def _render_section2_trajectory(selected_res: TermForecastResult) -> None:
 
         if selected_res.status != FORECAST_STATUS_OK:
             model_formula = f"算出保留（{selected_res.status_reason}）"
-            range_note = "R-A レンジ未算出"
+            range_note = "過去形状の幅は未算出"
         else:
             model_formula = (
-                "線形外挿 = 確定実績 ÷ 経過割合"
+                "線形予測 = 確定実績 ÷ 経過割合"
                 if selected_res.uses_linear_fallback
-                else f"{selected_res.applied_model or 'M1'} = 確定実績 ÷ 標準累積シェア S(p)"
+                else "標準予測 = 確定実績 ÷ 過去標準カーブ S(p)"
             )
             range_note = (
-                f"R-A 有効 {len(selected_res.valid_range_term_ids)} 回・除外 {len(selected_res.excluded_range_terms)} 回（過去の形状によるシナリオ幅であり確率・信頼区間ではありません）"
+                f"過去 {len(selected_res.valid_range_term_ids)} 回の推移形状のみから算出した幅（除外 {len(selected_res.excluded_range_terms)} 回／広告・告知等の外的要因によるブレや統計的信頼区間ではありません）"
                 if selected_res.range_available
-                else f"R-A レンジ非表示（有効 {len(selected_res.valid_range_term_ids)} 回 < 2 回）"
+                else f"過去形状の幅は非表示（有効 {len(selected_res.valid_range_term_ids)} 回 < 2 回）"
             )
         render_section_footer(
             short_note=(
@@ -178,8 +181,8 @@ def _render_section2_trajectory(selected_res: TermForecastResult) -> None:
             ),
             popover_label="❓ 計算式・幅の定義",
             popover_md=(
-                "- **標準予測（M1）**：完了済み過去回の累積シェア中央値 $S(p)$ を用い、基準日実績 $C(t)$ から $C(t) / S(p_t)$ で着地を推定し、残余日次シェア増分 $\\Delta S_d$ で締切まで配分します。\n"
-                "- **シナリオ幅（R-A）**：完了済み各回 $i$ の個別カーブ $S_i(p)$（基準日時点シェア 2% 以上のみ有効）を当てはめた場合の $\\text{min}〜\\text{max}$ です。統計的な信頼区間や将来の保証ではありません。\n"
+                "- **標準予測（モデル M1）**：完了済み過去回の累積シェア中央値 $S(p)$ を用い、基準日実績 $C(t)$ から $C(t) / S(p_t)$ で着地を推定し、残余日次シェア増分 $\\Delta S_d$ で締切まで配分します。\n"
+                "- **過去形状の幅（R-A レンジ）**：完了済み各回 $i$ の個別カーブ $S_i(p)$（基準日時点シェア 2% 以上のみ有効）を当てはめた場合の $\\text{min}〜\\text{max}$ です。統計的な信頼区間や将来の保証ではありません。\n"
                 "- **外的要因の注意**：大型告知・広告予算増減・障害などの外的要因により、過去の形状から外れる場合があります。"
             ),
         )
@@ -190,41 +193,44 @@ def _render_section3_backtest_fragment(db_path_str: str, ref_date: str) -> None:
     """セクション 3：明示ボタン実行によるバックテスト要約（初期描画では未実行）。"""
     with st.container(border=True, key="card_forecast_backtest"):
         render_section_header(
-            title="3. 過去データでどれくらい当たっているか？（バックテスト要約）",
-            badges=[BADGE_ESTIMATE],
+            title="3. 過去データでどれくらい当たっているか？（過去検証）",
+            badges=[BADGE_VERIFICATION],
             box_variant="cpa",
         )
         state_key = f"forecast_bt_visible_{ref_date}"
         if st.button(
-            "🧪 バックテストを実行して精度要約を表示",
+            "🧪 過去検証（バックテスト）を実行して精度を表示",
             key="forecast_run_backtest_btn",
         ):
             st.session_state[state_key] = True
 
         if not st.session_state.get(state_key, False):
-            st.caption("※ 初期表示を高速に保つため、ボタンを押したときにのみ完了済み募集回のバックテスト（時系列順・LOO・LOCO）を実行します。")
+            st.caption("※ 初期表示を高速に保つため、ボタンを押したときにのみ完了済み募集回での過去検証を実行します。")
             return
 
         report = load_forecast_backtest_cached(db_path_str, ref_date)
         if not report.evaluated_term_ids:
             st.info("評価対象となる完了済み募集回（全日実績あり・2 日以上・累計 > 0 件）が存在しません。")
         else:
-            st.markdown(
-                f"対象完了回（**{len(report.evaluated_term_ids)} 回**）：`{', '.join(report.evaluated_term_ids)}`"
-            )
-            bt_df = build_backtest_summary_table(report)
-            st.dataframe(bt_df, width="stretch", hide_index=True)
+            st.info(format_backtest_headline_summary(report))
+            with st.expander(
+                f"📊 評価軸・経過時点ごとの詳細精度表を開く（対象完了回 {len(report.evaluated_term_ids)} 回：{', '.join(report.evaluated_term_ids)}）",
+                expanded=True,
+            ):
+                bt_df = build_backtest_summary_table(report)
+                st.dataframe(bt_df, width="stretch", hide_index=True)
 
         render_section_footer(
             short_note=(
-                f"基準日 {ref_date} ｜ 対象回の cut_date 以降の未来行は全軸で遮断。評価日当時の再現精度は時系列順を参照（LOO・LOCO は後に終了した他回も含む比較）。全 5 モデル比較・回別誤差は CLI で出力できます。"
+                f"基準日 {ref_date} ｜ 対象回の評価日より後の未来実績は全軸で遮断。"
+                "評価日当時の予測精度は「時系列順（主評価）」を参照（1回抜き・別講座検証は後に終了した他回も含む参考比較）。"
             ),
-            popover_label="❓ 評価軸・CLI 実行方法",
+            popover_label="❓ 評価軸・管理者向け詳細検証コマンド",
             popover_md=(
-                "- **時系列順（主評価 Expanding）**：各評価日 `cut_date` 時点で終了済みの過去回のみを参照。\n"
-                "- **LOO（1 回抜き）**：対象回のみ除外した全完了回で形状の安定性を確認。\n"
-                "- **LOCO（講座抜き）**：同一 `course_id` の全回を除外し、初見講座での精度を確認。\n"
-                "- **詳細 CLI コマンド**：`python -m src.analytics.forecast.cli --output private/forecast_backtest_report.md`"
+                "- **時系列順（主評価 / Expanding）**：各評価日時点で終了済みの過去回のみを参照（当時の予測精度）。\n"
+                "- **1回抜き検証（LOO）**：対象回のみ除外した全完了回で形状の安定性を確認。\n"
+                "- **別講座検証（LOCO）**：同一講座の全回を除外し、初見講座での精度を確認。\n"
+                "- **全 5 モデル比較 CLI（管理者向け）**：`python -m src.analytics.forecast.cli --output private/forecast_backtest_report.md`"
             ),
         )
 
@@ -235,7 +241,7 @@ def render_page_forecast(
     on_open_funnel: Callable[[str], None] | None = None,
 ) -> None:
     """画面 O-3：着地予測・フォーキャストを描画する。"""
-    st.title("🔮 着地予測・フォーキャスト")
+    st.title("🔮 着地予測（フォーキャスト）")
 
     db_path = get_active_db_path()
     ctx = load_sidebar_context_cached(str(db_path))
@@ -248,11 +254,11 @@ def render_page_forecast(
         return
 
     render_page_guide(
-        summary="募集中の講座が目標に対して何件で着地しそうかを、過去カーブ基準【推定値】とシナリオ幅で把握する画面です。",
+        summary="募集中の講座が目標に対して何件で着地しそうかを、過去カーブ基準【推定値】と過去形状の幅で把握する画面です。",
         steps=[
-            ("1. 着地見込み", "目標達成見込み・シナリオ幅・目標差"),
+            ("1. 着地見込み", "到達見込み・過去形状の幅・着地過不足"),
             ("2. 積み上げ予測", "基準日から締切までの推移と幅"),
-            ("3. 精度検証", "過去完了回でのバックテスト要約"),
+            ("3. 過去検証", "完了済み募集回での予測精度"),
         ],
     )
 

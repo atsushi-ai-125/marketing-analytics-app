@@ -38,9 +38,11 @@ from src.analytics.constants import (
 from src.db.repository import load_alert_history, update_alert_acknowledged
 from src.ui.components import (
     clear_data_cache,
+    format_pace_alert_threshold_note,
     get_active_db_path,
     load_alert_snapshot_cached,
     load_sidebar_context_cached,
+    load_unacknowledged_alert_counts_cached,
     render_badge_html,
     render_conclusion_banner,
     render_empty_db_guide,
@@ -82,6 +84,7 @@ def _navigate_for_event(
 
 
 def _render_active_events_section(
+    db_path_str: str,
     ref_date: str,
     evaluated_terms: list[str],
     events: list[AlertEvent],
@@ -103,11 +106,17 @@ def _render_active_events_section(
 
         crit_cnt = sum(1 for e in events if e.severity == SEVERITY_CRITICAL)
         warn_cnt = len(events) - crit_cnt
+        unack_counts = load_unacknowledged_alert_counts_cached(db_path_str, ref_date)
+        unack_total = int(unack_counts.get("critical", 0)) + int(unack_counts.get("warning", 0))
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("監視対象（募集中）", f"{len(evaluated_terms)} 講座")
-        c2.metric("🔴 Critical（即時）", f"{crit_cnt} 件")
-        c3.metric("🟡 Warning（注意）", f"{warn_cnt} 件")
-        c4.metric("設定ファイル", cfg.source_path)
+        c2.metric("🔴 緊急（即時対応）", f"{crit_cnt} 件")
+        c3.metric("🟡 注意（週次確認）", f"{warn_cnt} 件")
+        c4.metric(
+            "⬜ 未確認（基準日）",
+            f"{unack_total} 件",
+            help="基準日の未確認アラートのユニーク件数（同一アラートの複数回プレビュー記録は重複を除いて集計）。",
+        )
 
         if not events:
             if coverage.judged_checks == 0:
@@ -121,7 +130,7 @@ def _render_active_events_section(
                     col_body, col_btn = st.columns([4.2, 1.5])
                     with col_body:
                         badge_html = render_badge_html(ev.metric_badge)
-                        sev_prefix = "🔴 Critical" if is_crit else "🟡 Warning"
+                        sev_prefix = "🔴 緊急" if is_crit else "🟡 注意"
                         rule_lbl = format_rule_label(ev.rule_id)
                         st.markdown(
                             f"**{sev_prefix}｜{ev.course_name}（`{ev.term_id}`）— {rule_lbl}** {badge_html}",
@@ -166,27 +175,29 @@ def _render_active_events_section(
         by_rule = cfg.general.cooldown_days_critical_by_rule
         rules_md = (
             f"設定元: `{cfg.source_path}`  \n"
-            f"Critical クールダウン（ルール別）: CVR `{by_rule.get('cvr_drop', cfg.general.cooldown_days_critical)}日` / "
+            f"緊急クールダウン（ルール別）: CVR `{by_rule.get('cvr_drop', cfg.general.cooldown_days_critical)}日` / "
             f"CPA `{by_rule.get('cpa_spike', cfg.general.cooldown_days_critical)}日` / "
             f"目標ペース `{by_rule.get('pace_deviation', cfg.general.cooldown_days_critical)}日`"
             f"（締切 {cfg.pace.critical_near_deadline_days}日以内は `{cfg.general.pace_near_deadline_cooldown_days}日`）  \n"
-            f"Warning クールダウン: `{cfg.general.cooldown_days_warning}日`（Warning→Critical 昇格および別種 CPA 重大事象の初報は即時通知）\n\n"
+            f"注意クールダウン: `{cfg.general.cooldown_days_warning}日`（注意→緊急への昇格および別種 CPA 重大事象の初報は即時通知）\n\n"
             "※ 広告欠損日・GA4 欠損日は 0 補完せず両側除外し、母数・有効日数不足の窓は誤報防止のためスキップします。"
         )
-        with st.expander("⚙️ 適用中の判定ルール・閾値一覧（config/alert_rules.toml）", expanded=False):
+        with st.expander("⚙️ 適用中の判定ルール・閾値一覧", expanded=False):
             st.dataframe(rules_df, width="stretch", hide_index=True)
         render_section_footer(
-            short_note="※ 各アラートの数値区分（GA4計測値・参考基準・広告実測）は各カード上部に明記。欠損日は 0 補完せず両側除外しています。",
+            short_note=(
+                f"※ {format_pace_alert_threshold_note(cfg)} 欠損日は 0 補完せず両側除外しています。"
+            ),
             popover_label="❓ クールダウン・設計前提",
             popover_md=rules_md,
         )
 
 
-def _render_push_preview_section(db_path_str: str, ref_date: str) -> None:
-    """セクション 2：Push 通知のドライラン／プレビュー実行・Slack 送信・CLI 案内。"""
+def _render_push_preview_section(db_path_str: str, ref_date: str, cfg: AlertRulesConfig) -> None:
+    """セクション 2：Slack 通知のプレビュー・手動送信および管理者向け定期実行案内。"""
     with st.container(border=True, key="card_alerts_push"):
         render_section_header(
-            title="2. Slack 通知プレビュー＆手動実行（Push エンジン連携）",
+            title="2. Slack 通知プレビュー・手動実行",
             badges=[],
             box_variant="ga4",
         )
@@ -207,7 +218,7 @@ def _render_push_preview_section(db_path_str: str, ref_date: str) -> None:
                 type="primary",
                 width="stretch",
                 key="alerts_run_dry_btn",
-                help="Slack 未接続でも送信文面の生成と履歴記録（dry_run）を安全に確認できます。",
+                help="Slack 未接続でも送信文面の生成と履歴記録（プレビュー）を安全に確認できます。",
             )
         with c_send:
             st.write("")
@@ -217,15 +228,15 @@ def _render_push_preview_section(db_path_str: str, ref_date: str) -> None:
                 width="stretch",
                 key="alerts_run_slack_btn",
                 help=(
-                    f"環境変数 {SLACK_WEBHOOK_ENV_VAR} が設定されている場合のみ有効になります。"
+                    "Slack 連携設定（管理者設定）が完了している場合のみ有効になります。"
                     if not slack_ready
-                    else "設定済み Slack Webhook URL へ通知を送信します。"
+                    else "設定済み Slack 通知先へアラートを送信します。"
                 ),
             )
 
         if not slack_ready:
             st.caption(
-                f"ℹ️ 環境変数 `{SLACK_WEBHOOK_ENV_VAR}` が未設定のため、現在はドライラン（プレビュー）モードで動作確認できます。"
+                "ℹ️ Slack 連携が未設定のため、現在はプレビュー（ドライラン）モードで文面と履歴記録を確認できます。"
             )
 
         if run_dry:
@@ -271,24 +282,29 @@ def _render_push_preview_section(db_path_str: str, ref_date: str) -> None:
                 disabled=True,
                 key="alerts_preview_textarea",
             )
-            with st.expander("📦 Slack Block Kit JSON ペイロードを確認", expanded=False):
-                st.code(json.dumps(deliv.payload, ensure_ascii=False, indent=2), language="json")
 
-        cli_guide = (
-            "Push 通知エンジンは Streamlit に依存しない独立 CLI として定期実行（OS タスクスケジューラ / AWS EventBridge）できます。\n\n"
-            "```powershell\n"
-            "# ドライラン（Slack 未設定でも検証可）\n"
-            ".\\.venv\\Scripts\\python.exe -m src.alerts.cli --mode daily --dry-run\n\n"
-            "# 日次本番（Critical のみ即時送信・SLACK_WEBHOOK_URL 必須）\n"
-            ".\\.venv\\Scripts\\python.exe -m src.alerts.cli --mode daily\n\n"
-            "# 週次まとめ（Critical + Warning を 1 通に集約）\n"
-            ".\\.venv\\Scripts\\python.exe -m src.alerts.cli --mode weekly\n"
-            "```"
-        )
+        with st.expander("🛠️ 管理者向け：設定ファイル・定期実行コマンド・送信 JSON", expanded=False):
+            st.markdown(
+                f"- **設定ファイル**: `{cfg.source_path}`\n"
+                f"- **Slack 連携用の環境変数**: `{SLACK_WEBHOOK_ENV_VAR}`（未設定時はドライランのみ有効）\n"
+                "- **定期自動送信コマンド**（OS タスクスケジューラ / AWS EventBridge 向け）：\n\n"
+                "```powershell\n"
+                "# ドライラン（Slack 未設定でも検証可）\n"
+                ".\\.venv\\Scripts\\python.exe -m src.alerts.cli --mode daily --dry-run\n\n"
+                "# 日次本番（緊急のみ即時送信・SLACK_WEBHOOK_URL 必須）\n"
+                ".\\.venv\\Scripts\\python.exe -m src.alerts.cli --mode daily\n\n"
+                "# 週次まとめ（緊急＋注意を 1 通に集約）\n"
+                ".\\.venv\\Scripts\\python.exe -m src.alerts.cli --mode weekly\n"
+                "```"
+            )
+            if last_res is not None and last_res.delivery is not None:
+                st.markdown("**直近プレビューの Slack Block Kit JSON**")
+                st.code(
+                    json.dumps(last_res.delivery.payload, ensure_ascii=False, indent=2),
+                    language="json",
+                )
         render_section_footer(
-            short_note="※ 本番の定期自動送信は画面を起動せず CLI バッチ（python -m src.alerts.cli）から実行します。",
-            popover_label="🖥️ 定期実行 CLI コマンド",
-            popover_md=cli_guide,
+            short_note="※ 本番の定期自動送信は画面を起動せず定期バッチで実行できます（詳細は上の管理者向け折りたたみを参照）。",
         )
 
 
@@ -330,12 +346,12 @@ def _render_history_section(db_path_str: str) -> None:
                 "ID": hist_df["id"],
                 "基準日": hist_df["reference_date"],
                 "重要度": hist_df["severity"].map(format_severity_badge),
+                "確認": hist_df["acknowledged"].map(lambda v: "✅ 確認済" if int(v) == 1 else "⬜ 未確認"),
                 "講座・募集回": hist_df["course_name"] + " (" + hist_df["term_id"] + ")",
                 "ルール": hist_df["rule_id"].map(format_rule_label),
                 "概要": hist_df["summary_text"],
                 "配信方式": hist_df["delivery_mode"].map(format_delivery_mode),
                 "配信結果": hist_df["delivery_status"].map(format_delivery_status),
-                "確認": hist_df["acknowledged"].map(lambda v: "✅ 確認済" if int(v) == 1 else "⬜ 未確認"),
                 "記録日時": hist_df["detected_at"],
             }
         )
@@ -381,9 +397,9 @@ def render_page_alerts(
     render_page_guide(
         summary="募集中講座の「CVR 急落・目標ペース乖離・CPA 高騰」を自動検知し、通知プレビューと履歴確認、原因画面への深掘りを行えます。",
         steps=[
-            ("① いまの異常", "Critical / Warning を一覧把握"),
+            ("① いまの異常", "緊急／注意のアラートを一覧把握"),
             ("② 深掘り連携", "ワンクリックで原因調査画面へ移動"),
-            ("③ 通知＆履歴", "Slack プレビュー・定期実行・確認済み管理"),
+            ("③ 通知＆履歴", "Slack プレビュー・確認済み管理"),
         ],
     )
 
@@ -416,6 +432,7 @@ def render_page_alerts(
     render_conclusion_banner(level=level, headline=headline, detail=detail)
 
     _render_active_events_section(
+        str(db_path),
         ref_date_str,
         evaluated_terms,
         events,
@@ -426,5 +443,5 @@ def render_page_alerts(
         on_open_funnel=on_open_funnel,
         on_open_comparison=on_open_comparison,
     )
-    _render_push_preview_section(str(db_path), ref_date_str)
+    _render_push_preview_section(str(db_path), ref_date_str, cfg)
     _render_history_section(str(db_path))

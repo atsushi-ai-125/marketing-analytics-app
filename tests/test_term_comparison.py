@@ -540,12 +540,13 @@ def test_codex_review_regressions_final_missing_ratio_gaps_precision_ad_missing_
     master_df, apps_df, ga4_df, ads_df = _build_synthetic_multi_term_frames()
 
     # #1: 前回（A-2026S: 12日）の末尾 2 日（Day 11-12）を欠損させた場合、
-    #     同経過時点（Day 10）は欠損 0 日でも最終実績判定に欠損が含まれるため info（保留）になること
+    #     同経過時点（Day 10）は欠損 0 日のためバナーは Day 10 基準で評価し、
+    #     最終実績側の欠損は detail の補足に明記されること（バナーとセクション 1 KPI の基準一致）。
+    #     一方、同経過時点（Day 10）内に欠損がある場合は info（勝敗判定保留）になること。
     apps_tail_miss = apps_df[
         ~((apps_df["term_id"] == "A-2026S") & (apps_df["date"].isin(["2026-01-11", "2026-01-12"])))
     ].copy()
-    # A-2026A を強めの値にして、末尾 2 日欠損なら見かけ上プラス反転する状況を作る
-    apps_tail_miss.loc[apps_tail_miss["term_id"] == "A-2026A", "applications"] = 116  # 合計 1160 vs 1000（欠損2日なければ 1200）
+    apps_tail_miss.loc[apps_tail_miss["term_id"] == "A-2026A", "applications"] = 116  # Day 10: 1160 vs 1000
     res_tail = build_term_comparison(
         master_df=master_df,
         term_id="A-2026A",
@@ -556,8 +557,22 @@ def test_codex_review_regressions_final_missing_ratio_gaps_precision_ad_missing_
     )
     assert res_tail.common_snapshot is not None and res_tail.common_snapshot.prev.apps_missing_days == 0
     assert res_tail.final_snapshot is not None and res_tail.final_snapshot.prev.apps_missing_days == 2
-    assert res_tail.conclusion_level == "info"
-    assert "勝敗判定を保留" in res_tail.conclusion_headline
+    assert "同経過時点（Day 10）" in res_tail.conclusion_headline
+    assert "比較保留" in res_tail.conclusion_detail
+
+    apps_common_miss = apps_df[
+        ~((apps_df["term_id"] == "A-2026S") & (apps_df["date"] == "2026-01-05"))
+    ].copy()
+    res_common_miss = build_term_comparison(
+        master_df=master_df,
+        term_id="A-2026A",
+        apps_df=apps_common_miss,
+        ga4_df=ga4_df,
+        ads_df=ads_df,
+        reference_date="2026-10-10",
+    )
+    assert res_common_miss.conclusion_level == "info"
+    assert "勝敗判定を保留" in res_common_miss.conclusion_headline
 
     # #4: 経過割合グラフで Day 4（10日中 40%）が欠損の場合、40% 付近が線形補間されず NaN のままであること
     apps_day4_miss = apps_df[

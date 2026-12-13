@@ -75,6 +75,32 @@ def _format_ad_surge_conclusion(
     return ("warning", headline, detail)
 
 
+def _format_final_snapshot_note(
+    cur: TermElapsedSeries,
+    prev: TermElapsedSeries,
+    final_snap: ComparisonSnapshotPair | None,
+) -> str:
+    """募集日数が異なる終了回向けに、最終実績の補足テキストを生成する。"""
+    if final_snap is None:
+        return ""
+    if (
+        final_snap.cur.cum_apps is None
+        or final_snap.prev.cum_apps is None
+        or final_snap.cur.apps_missing_days > 0
+        or final_snap.prev.apps_missing_days > 0
+    ):
+        return (
+            f"（なお最終実績［今期 {cur.total_days} 日 vs 前回 {prev.total_days} 日］は申込欠損"
+            f"［今期 {final_snap.cur.apps_missing_days} 日／前回 {final_snap.prev.apps_missing_days} 日］のため比較保留）"
+        )
+    fin_apps = final_snap.diff_apps or 0
+    fin_ach = (final_snap.diff_achievement_pt or 0.0) * 100.0
+    return (
+        f"（なお最終実績［今期 {cur.total_days} 日 vs 前回 {prev.total_days} 日］は "
+        f"{fin_apps:+,} 件 ／ 達成率 {fin_ach:+.1f}pt）"
+    )
+
+
 def _evaluate_previous_term_conclusion(
     cur: TermElapsedSeries,
     prev: TermElapsedSeries,
@@ -82,11 +108,12 @@ def _evaluate_previous_term_conclusion(
     final_snap: ComparisonSnapshotPair | None,
     largest_drop: LargestSwingFact,
 ) -> tuple[str, str, str]:
-    """判定に採用する集計期間（最終実績または同経過時点）の欠損有無を確認し、3 秒で理解できる 1 行結論を生成する。"""
+    """同経過時点（セクション 1 KPI と同一基準）で欠損有無と勝敗を評価し、3 秒で理解できる 1 行結論を生成する。"""
     label_prefix = f"{cur.course_name}（{cur.term_id} vs 前回 {prev.term_id}）"
 
-    ref_pair = final_snap if final_snap is not None else common_snap
-    scope_tag = "最終実績" if final_snap is not None else f"同経過時点（Day {common_snap.cur.day}）"
+    ref_pair = common_snap
+    scope_tag = f"同経過時点（Day {common_snap.cur.day}）"
+    final_note = _format_final_snapshot_note(cur, prev, final_snap)
 
     if (
         ref_pair.cur.cum_apps is None
@@ -142,13 +169,13 @@ def _evaluate_previous_term_conclusion(
         )
         detail = (
             f"{drop_note}"
-            f"セッション差 {sess_diff_txt}・広告費差 {ad_diff_txt}（Day {common_snap.cur.day} 時点）。{ad_missing_note}"
+            f"{scope_tag}のセッション差 {sess_diff_txt}・広告費差 {ad_diff_txt}。{final_note}{ad_missing_note}"
             "下の「2. いつ差がついたか」「3. 要因切り分け」で原因を確認してください。"
         )
         return ("danger", headline, detail)
 
     if ad_surge:
-        return _format_ad_surge_conclusion(
+        lvl, hl, det = _format_ad_surge_conclusion(
             label_prefix=label_prefix,
             scope_tag=scope_tag,
             cur=cur,
@@ -160,6 +187,7 @@ def _evaluate_previous_term_conclusion(
             budget_over=budget_over,
             ad_missing_note=ad_missing_note,
         )
+        return (lvl, hl, f"{det}{final_note}")
 
     if diff_ach <= -0.03 or diff_apps < 0:
         headline = (
@@ -167,7 +195,7 @@ def _evaluate_previous_term_conclusion(
             f"（実申込 {diff_apps:+,} 件 ／ 達成率 {diff_ach * 100:+.1f}pt）"
         )
         detail = (
-            f"{drop_note}{ad_missing_note}"
+            f"{drop_note}{final_note}{ad_missing_note}"
             "下の累積差グラフと要因切り分けで、集客量・申込率・広告費のどこに差があるか確認してください。"
         )
         return ("warning", headline, detail)
@@ -177,7 +205,7 @@ def _evaluate_previous_term_conclusion(
         f"（実申込 {diff_apps:+,} 件 ／ 達成率 {diff_ach * 100:+.1f}pt）"
     )
     detail = (
-        f"同経過時点（Day {common_snap.cur.day}）の比較でも大きな悪化サインはありません。{ad_missing_note}"
+        f"{scope_tag}の比較で大きな悪化サインはありません。{final_note}{ad_missing_note}"
         "目標引上げや広告費の推移とあわせて下の各セクションをご確認ください。"
     )
     return ("ok", headline, detail)
@@ -211,7 +239,7 @@ def _evaluate_cross_course_conclusion(
                 f"（最終達成率 {cross_ref.cur_achievement_rate * 100:.1f}%）"
             ),
             (
-                f"参考として、完了済み他講座 {n_ref} 回の最終100%正規化・標準進捗カーブ S(p)【参考値：他講座】と"
+                f"参考として、完了済み他講座 {n_ref} 回の最終100%正規化・標準進捗カーブ S(p)【参考基準：他講座】と"
                 "経過割合を揃えて表示しています。"
             ),
         )
@@ -247,7 +275,7 @@ def _evaluate_cross_course_conclusion(
             "（標準ペース基準が 0% 以下のため判定不可）"
         )
     detail = (
-        f"同一講座の過去回が無いため、完了済み他講座 {n_ref} 回の最終100%正規化・標準進捗カーブ S(p)【参考値：他講座】と"
+        f"同一講座の過去回が無いため、完了済み他講座 {n_ref} 回の最終100%正規化・標準進捗カーブ S(p)【参考基準：他講座】と"
         f"経過割合を揃えて表示しています。{early_txt}（目標進捗一覧と同一基準・実申込数の他講座比較は行いません）"
     )
     return (level, headline, detail)

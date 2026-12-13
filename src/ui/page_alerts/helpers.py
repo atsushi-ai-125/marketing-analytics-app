@@ -36,9 +36,9 @@ from src.alerts.models import (
 from src.alerts.notifier import SLACK_WEBHOOK_ENV_VAR
 
 MODE_UI_LABELS: dict[str, str] = {
-    MODE_DAILY: "日次（Critical のみ通知・Warning は履歴記録）",
-    MODE_WEEKLY: "週次まとめ（Critical + Warning を 1 通に集約）",
-    MODE_ALL: "全件確認（Critical + Warning をすべて対象）",
+    MODE_DAILY: "日次（緊急のみ通知・注意は履歴記録）",
+    MODE_WEEKLY: "週次まとめ（緊急＋注意を 1 通に集約）",
+    MODE_ALL: "全件確認（緊急＋注意をすべて対象）",
 }
 
 DELIVERY_MODE_LABELS: dict[str, str] = {
@@ -105,13 +105,13 @@ def build_rules_summary_df(cfg: AlertRulesConfig) -> pd.DataFrame:
     rows = [
         {
             "ルール": "②申込完了率（GA4）",
-            "Critical（即時）": (
+            "🔴 緊急（即時通知）": (
                 f"直近{cfg.cvr.completion_rate.critical_window_days}日 vs 前{cfg.cvr.baseline_days}日："
                 f"相対 -{cfg.cvr.completion_rate.critical_relative_drop * 100:.0f}% かつ "
                 f"-{cfg.cvr.completion_rate.critical_absolute_drop_pt * 100:.1f}pt"
                 f"（母数>={cfg.cvr.completion_rate.critical_min_denominator}）"
             ),
-            "Warning（週次・注意）": (
+            "🟡 注意（週次確認）": (
                 f"直近{cfg.cvr.completion_rate.warning_window_days}日 vs 前{cfg.cvr.baseline_days}日 / 募集累計："
                 f"相対 -{cfg.cvr.completion_rate.warning_relative_drop * 100:.0f}% かつ "
                 f"-{cfg.cvr.completion_rate.warning_absolute_drop_pt * 100:.1f}pt"
@@ -120,13 +120,13 @@ def build_rules_summary_df(cfg: AlertRulesConfig) -> pd.DataFrame:
         },
         {
             "ルール": "①フォーム遷移率（GA4）",
-            "Critical（即時）": (
+            "🔴 緊急（即時通知）": (
                 f"直近{cfg.cvr.form_start_rate.critical_window_days}日 vs 前{cfg.cvr.baseline_days}日："
                 f"相対 -{cfg.cvr.form_start_rate.critical_relative_drop * 100:.0f}% かつ "
                 f"-{cfg.cvr.form_start_rate.critical_absolute_drop_pt * 100:.1f}pt"
                 f"（母数>={cfg.cvr.form_start_rate.critical_min_denominator}）"
             ),
-            "Warning（週次・注意）": (
+            "🟡 注意（週次確認）": (
                 f"直近{cfg.cvr.form_start_rate.warning_window_days}日 vs 前{cfg.cvr.baseline_days}日 / 募集累計："
                 f"相対 -{cfg.cvr.form_start_rate.warning_relative_drop * 100:.0f}% かつ "
                 f"-{cfg.cvr.form_start_rate.warning_absolute_drop_pt * 100:.1f}pt"
@@ -135,8 +135,8 @@ def build_rules_summary_df(cfg: AlertRulesConfig) -> pd.DataFrame:
         },
         {
             "ルール": "チャネル別 CVR 急落（GA4）",
-            "Critical（即時）": "—（全体障害と分離し Warning のみ）",
-            "Warning（週次・注意）": (
+            "🔴 緊急（即時通知）": "—（全体障害と分離し注意のみ）",
+            "🟡 注意（週次確認）": (
                 (
                     f"申込完了率（直近{cfg.cvr.channel_completion_rate.window_days}日）："
                     f"相対 -{cfg.cvr.channel_completion_rate.relative_drop * 100:.0f}% かつ "
@@ -158,23 +158,23 @@ def build_rules_summary_df(cfg: AlertRulesConfig) -> pd.DataFrame:
         },
         {
             "ルール": "目標ペース乖離（参考カーブ）",
-            "Critical（即時）": (
+            "🔴 緊急（即時通知）": (
                 f"R < {cfg.pace.critical_pace_index:.2f}、または 残{cfg.pace.critical_near_deadline_days}日以内かつ "
                 f"R < {cfg.pace.critical_near_deadline_pace_index:.2f}"
                 f"（経過>={cfg.pace.min_elapsed_days}日 & >={cfg.pace.min_elapsed_ratio * 100:.0f}%）"
             ),
-            "Warning（週次・注意）": f"R < {cfg.pace.warning_pace_index:.2f}（Critical 非該当）",
+            "🟡 注意（週次確認）": f"R < {cfg.pace.warning_pace_index:.2f}（緊急に非該当）",
         },
         {
             "ルール": "CPA 高騰・予算超過（広告費÷GA4）",
-            "Critical（即時）": (
+            "🔴 緊急（即時通知）": (
                 f"直近{cfg.cpa.window_days}日 vs 初動{cfg.cpa.spike_exclude_initial_days}日除外後の前{cfg.cpa.baseline_days}日："
                 f"+{cfg.cpa.critical_relative_increase * 100:.0f}%以上"
                 f"（広告費>=¥{cfg.cpa.critical_min_cost_jpy:,}・直近申込>={cfg.cpa.critical_min_submits}・基準申込>={cfg.cpa.critical_baseline_min_submits}）、"
                 f"CV 0浪費（>=¥{cfg.cpa.zero_cv_critical_min_cost_jpy:,}）、"
                 f"予算超過（>{cfg.cpa.budget_overrun_critical_ratio * 100:.0f}%）"
             ),
-            "Warning（週次・注意）": (
+            "🟡 注意（週次確認）": (
                 f"直前比 +{cfg.cpa.warning_relative_increase * 100:.0f}% / 募集累計比 "
                 f"+{cfg.cpa.sustained_warning_relative_increase * 100:.0f}%（基準申込>={cfg.cpa.warning_baseline_min_submits}）、"
                 f"予算消化先行（+{cfg.cpa.budget_ahead_warning_gap_pt * 100:.0f}pt 以上）"
@@ -207,13 +207,13 @@ def evaluate_alert_banner(
     if crit_cnt > 0:
         return (
             "danger",
-            f"🔴 即時対応が必要なアラート（Critical）を {crit_cnt} 件検知しています（ほか Warning {warn_cnt} 件）",
+            f"🔴 即時対応が必要な「緊急」アラートを {crit_cnt} 件検知しています（ほか 注意 {warn_cnt} 件）",
             f"監視対象：募集中 {len(evaluated_terms)} 講座（基準日 {reference_date}）{skip_suffix}。下のカードからワンクリックで原因調査画面へ移動できます。",
         )
     if warn_cnt > 0:
         return (
             "warning",
-            f"🟡 週次確認・注意レベルのアラート（Warning）を {warn_cnt} 件検知しています（Critical 0 件）",
+            f"🟡 週次確認レベルの「注意」アラートを {warn_cnt} 件検知しています（緊急 0 件）",
             f"監視対象：募集中 {len(evaluated_terms)} 講座（基準日 {reference_date}）{skip_suffix}。緊急障害は検知されていませんが、推移の悪化兆候を確認してください。",
         )
     if coverage is not None and coverage.judged_checks == 0:

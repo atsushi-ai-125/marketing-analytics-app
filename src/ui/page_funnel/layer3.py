@@ -296,7 +296,7 @@ def _render_layer3_controls(granularity: str) -> tuple[bool, bool, bool]:
     c1, c2, c3 = st.columns([2, 2, 2])
     with c1:
         hide_unassigned = st.checkbox(
-            "少量チャネル（Unassigned）を除外（ノイズ軽減）",
+            "Unassigned を除外（ノイズ軽減）",
             value=True,
             key="funnel_hide_unassigned",
             help="Unassigned は日次フォーム遷移数の中央値が 9 件と小さく乱高下しやすいため、グラフから除外します。",
@@ -307,7 +307,7 @@ def _render_layer3_controls(granularity: str) -> tuple[bool, bool, bool]:
             st.rerun(scope="app")
     with c2:
         show_individual = st.checkbox(
-            "個別チャネル線を重ねて表示（広がりの切り分け）",
+            "個別チャネル線を重ねて表示",
             value=True,
             key="funnel_show_individual",
             help="全チャネル共通の障害（A-2026A 等）か、単一チャネルの異常・構成比効果（C-2026 等）かを識別します。",
@@ -315,7 +315,7 @@ def _render_layer3_controls(granularity: str) -> tuple[bool, bool, bool]:
     with c3:
         if granularity == GRANULARITY_ROLLING_7D:
             show_daily_overlay = st.checkbox(
-                "合計の日次値を薄い点で重ねる（7日窓の遅延補正）",
+                "合計の日次値を点で重ねる",
                 value=True,
                 key="funnel_show_daily_overlay",
                 help="7 日ローリングは異常の終わりが数日遅れて見えるため、選択チャネル合計の日次生値を薄い点で重ねて発生日を把握しやすくします。",

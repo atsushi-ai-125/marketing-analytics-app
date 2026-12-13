@@ -129,7 +129,7 @@ def test_forecast_page_full_render_and_backtest_button(tmp_path: Path) -> None:
     assert at.selectbox(key="forecast_term_select").value == "ACT-OK"
     assert len(at.dataframe) == 1
     all_captions = " ".join(c.value for c in at.caption)
-    assert "過去の形状によるシナリオ幅" in all_captions
+    assert "推移形状のみから算出した幅" in all_captions
     assert "欠損日の 0 補完なし" in all_captions
 
     # セクション 3 明示ボタン押下でバックテスト要約表が表示される
@@ -139,9 +139,81 @@ def test_forecast_page_full_render_and_backtest_button(tmp_path: Path) -> None:
     assert len(at.dataframe) == 2
     bt_table = at.dataframe[1].value
     assert "評価軸" in bt_table.columns
-    assert "時系列順（主）" in bt_table["評価軸"].tolist()
+    assert "時系列順（主評価）" in bt_table["評価軸"].tolist()
 
     # 欠損講座を選択してエラーが出ないことを確認
     at.selectbox(key="forecast_term_select").set_value("ACT-MISS").run()
     assert not at.exception
     assert any("欠損" in w.value for w in at.warning)
+
+
+def test_forecast_downside_risk_float_tolerance() -> None:
+    """幅下限が浮動小数点誤差（99.99999999999999 vs 目標100）で誤って下振れ注意にならないこと。"""
+    from src.analytics.forecast import (
+        FORECAST_STATUS_OK,
+        ForecastAnalysisResult,
+        ForecastConfig,
+        OUTLOOK_ON_TARGET,
+        TermForecastResult,
+    )
+    from src.ui.page_forecast.helpers import (
+        build_active_forecast_table,
+        evaluate_forecast_banner,
+    )
+
+    def _mk_res(term_id: str, range_low: float) -> TermForecastResult:
+        return TermForecastResult(
+            term_id=term_id,
+            course_id="C01",
+            course_name="テスト講座",
+            term_name="2026A",
+            recruitment_start="2026-01-01",
+            recruitment_end="2026-01-20",
+            reference_date="2026-01-10",
+            term_state="募集中",
+            apps_data_state="complete",
+            missing_days=0,
+            total_days=20,
+            elapsed_days=10,
+            remaining_days=10,
+            elapsed_ratio=0.5,
+            target_applications=100,
+            actual_applications=60,
+            recorded_applications=60,
+            status=FORECAST_STATUS_OK,
+            status_reason="",
+            requested_model="M1",
+            applied_model="M1",
+            fallback_reason=None,
+            uses_linear_fallback=False,
+            reference_term_ids=("R1", "R2"),
+            excluded_reference_terms=(),
+            curve_share_at_ref=0.5,
+            point_forecast=120.0,
+            range_available=True,
+            range_low=range_low,
+            range_high=130.0,
+            valid_range_term_ids=("R1", "R2"),
+            excluded_range_terms=(),
+            forecast_minus_target=20.0,
+            forecast_achievement_rate=1.2,
+            outlook_status=OUTLOOK_ON_TARGET,
+            outlook_level="ok",
+            daily_trajectory=(),
+        )
+
+    res_tol = _mk_res("T-TOL", 100.0 - 1e-12)
+    tbl_tol = build_active_forecast_table((res_tol,))
+    assert "(下振れ注意)" not in str(tbl_tol.iloc[0]["到達見込み"])
+    _, _, detail_tol = evaluate_forecast_banner(
+        ForecastAnalysisResult("2026-01-10", ForecastConfig(), (res_tol,), ("R1", "R2"), ())
+    )
+    assert "下振れ時は未達リスク" not in detail_tol
+
+    res_risk = _mk_res("T-RISK", 95.0)
+    tbl_risk = build_active_forecast_table((res_risk,))
+    assert "(下振れ注意)" in str(tbl_risk.iloc[0]["到達見込み"])
+    _, _, detail_risk = evaluate_forecast_banner(
+        ForecastAnalysisResult("2026-01-10", ForecastConfig(), (res_risk,), ("R1", "R2"), ())
+    )
+    assert "T-RISK" in detail_risk and "下振れ時は未達リスク" in detail_risk

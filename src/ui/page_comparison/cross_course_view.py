@@ -56,13 +56,13 @@ def _render_cross_course_summary_kpis(res: TermComparisonResult) -> None:
         ),
     )
     k2.metric(
-        "標準ペース S(p)【参考】",
+        "標準ペース S(p)",
         fmt_pct(cref.ref_median_rate, 1),
         delta=f"経過 {cur.elapsed_ratio * 100:.1f}%",
         delta_color="off",
         help=(
             f"完了済み他講座 {len(cref.reference_term_ids)} 回について、各回の最終実申込数を 100% として正規化した"
-            "累積申込シェアの中央値（目標進捗一覧と同一基準）【参考値：他講座】。"
+            "累積申込シェアの中央値（目標進捗一覧と同一基準）【参考基準：他講座】。"
         ),
     )
     k3.metric(
@@ -99,9 +99,9 @@ def _render_cross_course_summary_card(res: TermComparisonResult) -> None:
         )
         st.info(
             f"**同一講座（{cur.course_name}）の前回の募集回はありません。**  \n"
-            f"代わりに、完了済み他講座 **{len(cref.reference_term_ids)} 回**（`{', '.join(cref.reference_term_ids)}`）の"
-            "**標準進捗カーブ S(p)（各回の最終実申込数を 100% として正規化した時間配分中央値・目標進捗一覧と同一基準）**を "
-            "**【参考値：他講座】** として経過割合揃えで表示しています。"
+            f"代わりに、完了済み他講座 **{len(cref.reference_term_ids)} 回**（`{', '.join(cref.reference_term_ids)}`）の "
+            "**標準進捗カーブ S(p)**（各回の最終実申込数を 100% として正規化した時間配分中央値・目標進捗一覧と同一基準）を "
+            "**【参考基準：他講座】** として経過割合揃えで表示しています。"
             "他講座の目標設定の甘辛さに左右されず「今期目標 100% に対する標準ペース」と比較できます（実申込数・セッション・広告費の他講座比較は行いません）。"
         )
 
@@ -158,7 +158,7 @@ def _add_cross_course_upper_traces(fig: go.Figure, res: TermComparisonResult) ->
             x=cdf["ratio_pct"],
             y=cdf["ref_median"] * 100.0,
             mode="lines",
-            name="標準進捗カーブ S(p)（最終100%正規化）【参考値：他講座】",
+            name="標準進捗カーブ S(p)（最終100%正規化）【参考基準：他講座】",
             line=dict(color="#64748b", width=2.2, dash="dot"),
             hovertemplate="経過 %{x:.0f}%<br>標準 S(p): %{y:.1f}%<extra></extra>",
         ),
@@ -210,7 +210,7 @@ def _build_cross_course_curve_figure(res: TermComparisonResult) -> go.Figure:
         vertical_spacing=0.11,
         row_heights=[0.66, 0.34],
         subplot_titles=(
-            "今期の目標達成率【実測】 vs 標準進捗カーブ S(p)（他講座・最終100%正規化）【参考値】",
+            "今期の目標達成率【申込システム実測】 vs 標準進捗カーブ S(p)（他講座・最終100%正規化）【参考基準】",
             "標準進捗カーブ S(p) との差（pt：プラス＝標準ペース超え／マイナス＝標準ペース未満）",
         ),
     )

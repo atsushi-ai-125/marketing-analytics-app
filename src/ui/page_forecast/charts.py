@@ -38,7 +38,7 @@ def build_forecast_trajectory_figure(res: TermForecastResult) -> go.Figure:
                     fill="toself",
                     fillcolor="rgba(148, 163, 184, 0.24)",
                     line=dict(color="rgba(148, 163, 184, 0.45)", width=1),
-                    name=f"過去形状シナリオ幅 (R-A / 有効{len(res.valid_range_term_ids)}回)【推定】",
+                    name=f"過去形状の幅（過去{len(res.valid_range_term_ids)}回）【推定値】",
                     hoverinfo="skip",
                 )
             )
@@ -54,7 +54,7 @@ def build_forecast_trajectory_figure(res: TermForecastResult) -> go.Figure:
         )
     )
 
-    model_lbl = "線形外挿 (暫定)" if res.uses_linear_fallback else f"標準予測 ({res.applied_model or 'M1'})"
+    model_lbl = "線形予測（暫定）" if res.uses_linear_fallback else "標準予測（過去カーブ）"
     fig.add_trace(
         go.Scatter(
             x=dates,

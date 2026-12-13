@@ -96,14 +96,14 @@ def _render_layer1_actual_reconciliation(
     ga4_sub_disp = fmt_int(tot_a) if has_ga4 else "未取得（—）"
     m1, m2 = st.columns(2)
     m1.metric(
-        "申込実数【実測】",
+        "申込実数",
         apps_disp,
-        help="Omnicampus 申込システムの確定実数（真値）。募集期間内で行が無い場合は 0 補完せず未取得（—）とします。",
+        help="Omnicampus 申込システムの確定実数（真値・申込システム実測）。募集期間内で行が無い場合は 0 補完せず未取得（—）とします。",
     )
     m2.metric(
-        "GA4 本申込【計測】",
+        "GA4 本申込",
         ga4_sub_disp,
-        help="GA4 keyEvents_application_submit の合計。未取得の場合は未取得（—）、取得済みのゼロは 0 と表示します。",
+        help="GA4 keyEvents_application_submit の合計（GA4計測値）。未取得の場合は未取得（—）、取得済みのゼロは 0 と表示します。",
     )
 
     cvr_help = (
@@ -161,9 +161,9 @@ def _render_layer1_volume_diagnosis(
             help=f"選択期間の GA4 稼働 {volume_ctx.selected_period_active_days} 日間の 1 日あたり全チャネル合計セッション数。",
         )
         v2.metric(
-            "完了済み他募集回の平均日次セッション【参考値】",
+            "完了回平均セッション【参考基準】",
             fmt_float(volume_ctx.completed_avg_daily_sessions, 0, " /日", LABEL_NOT_CALCULABLE),
-            help=f"完了済み他募集回（{volume_ctx.completed_term_count} 回）の平均日次セッション数（規模の参考目安）。",
+            help=f"完了済み他募集回（{volume_ctx.completed_term_count} 回）の 1 日あたりセッション平均（規模の参考目安）。",
         )
         return "定義：①遷移率＝フォーム遷移÷セッション ／ ②完了率＝GA4本申込÷フォーム遷移 ／ 実申込CVR＝申込実数÷合計セッション（別軸分離）"
 
@@ -180,7 +180,7 @@ def _render_layer1_volume_diagnosis(
         "必要目安【推定】",
         fmt_float(volume_ctx.required_daily_sessions_estimate, 0, " /日", LABEL_NOT_CALCULABLE),
         help=(
-            "算出式：必要日次申込数（M-3） ÷ 募集期間全体の実申込 CVR。"
+            "算出式：必要日次申込数（目標進捗一覧） ÷ 募集期間全体の実申込 CVR。"
             f"前提：必要日次申込数 {fmt_float(volume_ctx.required_daily_applications, 1, ' 件/日')}、"
             f"残日数 {fmt_int(volume_ctx.remaining_days)} 日、"
             f"全体実申込 CVR {fmt_pct(volume_ctx.term_overall_actual_cvr, 2)}。"
@@ -207,7 +207,7 @@ def _render_layer1_volume_diagnosis(
         help="直近 7 日平均セッション − 必要日次セッション数【推定値】。マイナスは入口ボリューム不足を示します。",
     )
     v4.metric(
-        "完了回平均【参考】",
+        "完了回平均【参考基準】",
         fmt_float(volume_ctx.completed_avg_daily_sessions, 0, " /日", LABEL_NOT_CALCULABLE),
         help=f"完了済み他募集回（{volume_ctx.completed_term_count} 回）の 1 日あたりセッション平均。他講座を含む規模の目安です。",
     )
@@ -313,7 +313,7 @@ def _render_layer1_overall_funnel(
             "- **実測 vs GA4 の使い分け**：左のファネルは GA4 計測値、右の突合枠は申込システム確定実数（真値）ベースです（混同防止のため別枠分離）。\n"
             "- **未遷移数（差分・概算）**：GA4 のセッション数とイベント回数の差であり、厳密な人数・セッション離脱数ではありません。\n"
             "- **真のフォーム離脱 vs GA4 計測障害**：GA4 ②完了率と「実申込÷フォーム遷移率」が同時に低下していれば真のフォーム離脱、GA4 のみ低下なら計測側の異常と判断できます（週次内訳は下の折りたたみ参照）。\n"
-            "- **入口ボリューム【推定値】**：募集中講座では M-3 の必要日次申込数と全体実申込 CVR から必要セッション数を逆算し、人数不足か率低下かを切り分けます。"
+            "- **入口ボリューム【推定値】**：募集中講座では目標進捗一覧の必要日次申込数と全体実申込 CVR から必要セッション数を逆算し、人数不足か率低下かを切り分けます。"
         ),
     )
     _render_layer1_weekly_reconciliation_expander(res.overall.weekly_measurement_df)
