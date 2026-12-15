@@ -12,7 +12,7 @@
 |---|---|
 | [requirements.md](requirements.md) | 発注書ベースの要件一覧（必須 M / 推奨 R / 任意 O）と受入条件 |
 | [metrics_and_policy.md](metrics_and_policy.md) | CVR・CPA・進捗ペースの指標定義、異常データ処理方針、M-5 性能目標 |
-| [architecture.md](architecture.md) | 技術スタック、ディレクトリ構成、DB 設計、フェーズ 1 画面設計（現行 6 画面一覧はルート [README.md](../README.md) 参照） |
+| [architecture.md](architecture.md) | 技術スタック、ディレクトリ構成、DB 設計、フェーズ 1 画面設計（最新実装状況は [TASKS.md](../TASKS.md)、現行画面構成は [app.py](../app.py) 参照） |
 | [ui_ux_guidelines.md](ui_ux_guidelines.md) | 全画面共通のセマンティックカラー、結論ファースト、文字切れ防止ルール |
 
 ## 2. 運用・レビュー手順
@@ -28,7 +28,7 @@
 |---|---|
 | [discussion_notes.md](discussion_notes.md) | 方針転換・代替案比較の時系列ログ（経緯を辿りたいときのみ参照） |
 | [verification_m5.md](verification_m5.md) | M-5 効果確認（Round 1 / Round 2）の実測レポート |
-| [data_analysis.md](data_analysis.md) | 提供ダミーデータ 4 CSV の全件調査結果。<br>**⚠️ O-1（異常検知）をブラインド設計・実装する会話では過学習防止のため参照禁止** |
+| [data_analysis.md](data_analysis.md) | 提供ダミーデータ 4 CSV の全件調査結果。<br>**⚠️ 異常検知（O-1）・LLM 要約（O-2）の設計・実装では、ダミーデータ固有の異常日付・講座 ID をハードコードする過学習防止のため参照禁止** |
 
 ## 4. 履歴・アーカイブ（現行仕様へ統合済み・通常は参照不要）
 
