@@ -5,6 +5,7 @@ from __future__ import annotations
 from src.insights.bedrock_client import (
     TOOL_NAME,
     build_insight_tool_config,
+    build_slim_fact_pack_dict,
     generate_insight_with_bedrock,
 )
 from src.insights.fact_pack import (
@@ -48,7 +49,7 @@ from src.insights.models import (
     VerificationIssue,
     VerificationResult,
 )
-from src.insights.verifier import expand_placeholders, verify_insight_payload
+from src.insights.verifier import compose_rendered_text, verify_insight_payload
 
 __all__ = [
     "AllowedTransition",
@@ -86,8 +87,9 @@ __all__ = [
     "build_fact_pack",
     "build_insight_tool_config",
     "build_overall_fact_pack",
+    "build_slim_fact_pack_dict",
     "build_term_fact_pack",
-    "expand_placeholders",
+    "compose_rendered_text",
     "generate_deterministic_insight",
     "generate_insight_with_bedrock",
     "verify_insight_payload",
