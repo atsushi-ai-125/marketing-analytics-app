@@ -76,6 +76,16 @@ COMPARISON_POINT_SNAPSHOT = "point_snapshot"
 FACT_STATUS_OK = "ok"
 FACT_STATUS_SUSPENDED = "suspended"
 
+# LLM 出力クレーム種別（Tool Use スキーマ）
+CLAIM_KIND_FACT = "fact"
+CLAIM_KIND_DIAGNOSIS = "diagnosis"
+CLAIM_KIND_HYPOTHESIS = "hypothesis"
+VALID_CLAIM_KINDS: tuple[str, ...] = (
+    CLAIM_KIND_FACT,
+    CLAIM_KIND_DIAGNOSIS,
+    CLAIM_KIND_HYPOTHESIS,
+)
+
 # 遷移先ページ識別子
 PAGE_KEY_DASHBOARD = "dashboard"
 PAGE_KEY_FUNNEL = "funnel"
@@ -262,3 +272,125 @@ class FactPack:
     def to_json(self) -> str:
         """プロンプト埋め込みおよび永続化用の JSON 文字列を返す。"""
         return json.dumps(self.to_prompt_dict(), ensure_ascii=False, indent=2)
+
+
+@dataclass(frozen=True)
+class VerificationIssue:
+    """出力検証チェッカーが検知した 1 件のエラーまたは警告。"""
+
+    code: str
+    field_path: str
+    message: str
+    severity: str = "error"  # "error" | "warning"
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "code": self.code,
+            "field_path": self.field_path,
+            "message": self.message,
+            "severity": self.severity,
+        }
+
+
+@dataclass(frozen=True)
+class RenderedClaim:
+    """プレースホルダー展開済みの 1 主張（結論・要因候補・注力チャネル）。"""
+
+    claim_id: str
+    kind: str | None
+    template_text: str
+    rendered_text: str
+    fact_ids: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "claim_id": self.claim_id,
+            "kind": self.kind,
+            "template_text": self.template_text,
+            "rendered_text": self.rendered_text,
+            "fact_ids": list(self.fact_ids),
+        }
+
+
+@dataclass(frozen=True)
+class RenderedAction:
+    """許可遷移リストと突合・展開済みの推奨アクション。"""
+
+    transition_id: str
+    page_key: str
+    label: str
+    term_id: str | None
+    start_date: str | None
+    end_date: str | None
+    channels: tuple[str, ...]
+    reason_template: str
+    reason_text: str
+    fact_ids: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "transition_id": self.transition_id,
+            "page_key": self.page_key,
+            "label": self.label,
+            "term_id": self.term_id,
+            "start_date": self.start_date,
+            "end_date": self.end_date,
+            "channels": list(self.channels),
+            "reason_template": self.reason_template,
+            "reason_text": self.reason_text,
+            "fact_ids": list(self.fact_ids),
+        }
+
+
+@dataclass(frozen=True)
+class RenderedInsight:
+    """Python 展開済みの表示用インサイト要約構造（定型 4 構造）。"""
+
+    severity: str
+    headline: RenderedClaim
+    factor_candidates: tuple[RenderedClaim, ...]
+    channel_highlights: tuple[RenderedClaim, ...]
+    recommended_actions: tuple[RenderedAction, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "severity": self.severity,
+            "headline": self.headline.to_dict(),
+            "factor_candidates": [c.to_dict() for c in self.factor_candidates],
+            "channel_highlights": [c.to_dict() for c in self.channel_highlights],
+            "recommended_actions": [a.to_dict() for a in self.recommended_actions],
+        }
+
+
+@dataclass(frozen=True)
+class VerificationResult:
+    """Fact ID 検証チェッカーの実行結果。"""
+
+    passed: bool
+    errors: tuple[VerificationIssue, ...]
+    warnings: tuple[VerificationIssue, ...]
+    checked_fact_count: int
+    referenced_fact_ids: tuple[str, ...]
+    must_mention_coverage: float
+    must_mention_total: int = 0
+    must_mention_hit: int = 0
+    rendered: RenderedInsight | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "errors": [e.to_dict() for e in self.errors],
+            "warnings": [w.to_dict() for w in self.warnings],
+            "checked_fact_count": self.checked_fact_count,
+            "referenced_fact_ids": list(self.referenced_fact_ids),
+            "must_mention_coverage": self.must_mention_coverage,
+            "must_mention_total": self.must_mention_total,
+            "must_mention_hit": self.must_mention_hit,
+        }
+
+    def to_retry_feedback(self) -> str:
+        """検証失敗時に LLM へ 1 回修正要求を送るための違反一覧テキストを返す。"""
+        if not self.errors:
+            return ""
+        lines = [f"- [{e.code}] ({e.field_path}) {e.message}" for e in self.errors]
+        return "以下の検証エラーをすべて修正し、emit_marketing_insight ツールを再出力してください:\n" + "\n".join(lines)
