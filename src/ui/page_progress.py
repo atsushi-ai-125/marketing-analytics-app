@@ -50,6 +50,7 @@ from src.ui.components import (
     render_section_footer,
     render_section_header,
 )
+from src.ui.insight_panel import render_insight_panel
 from src.ui.page_forecast import format_progress_forecast_cell
 
 
@@ -199,6 +200,7 @@ def render_page_progress(
     on_open_dashboard: Callable[[str], None],
     on_open_comparison: Callable[[str], None] | None = None,
     on_open_alerts: Callable[[], None] | None = None,
+    on_navigate_insight: Callable[[str, str | None, str | None, str | None, list[str] | None], None] | None = None,
 ) -> None:
     """画面 1：目標進捗一覧を描画する。"""
     st.title("📊 目標進捗一覧（進捗・ギャップ確認）")
@@ -214,10 +216,10 @@ def render_page_progress(
         return
 
     render_page_guide(
-        summary="募集中の全講座から、目標に対して遅れている講座をいち早く見つけるトップ画面です。",
+        summary="本日のインサイト要約と募集中の全講座一覧から、目標に対して遅れている講座をいち早く見つけるトップ画面です。",
         steps=[
-            ("1. 全体の状況", "遅れ・要注意・順調の講座数"),
-            ("2. 今すぐ確認すべき講座", "遅れ講座のハイライトと詳細画面への移動"),
+            ("1. 本日の要約", "優先課題・根拠・次の確認先"),
+            ("2. 今すぐ確認すべき講座", "遅れ講座のハイライトと一覧表"),
             ("3. 終了済み講座・判定根拠", "過去実績とペース判定の計算式"),
         ],
     )
@@ -243,6 +245,14 @@ def render_page_progress(
             ):
                 on_open_alerts()
                 st.rerun()
+
+    # O-2 インサイト要約（コンパクトカード：全体ブリーフィング↔講座別切替・根拠一覧・遷移連携）
+    render_insight_panel(
+        db_path=db_path,
+        ref_date=ref_date,
+        progress_df=progress_df,
+        on_navigate_insight=on_navigate_insight,
+    )
 
     # 外的要因リスクに関する簡潔な常設注記（線形フォールバック時は暫定適用を明示）
     if curve_model.uses_linear_fallback:

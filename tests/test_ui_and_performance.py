@@ -183,7 +183,8 @@ def test_ui_all_three_pages_with_synthetic_data_always_runs(tmp_path: Path):
     assert any("目標進捗" in t.value for t in at.title)
     assert any("D-2026A" in e.value for e in at.error)
 
-    at.button[0].click().run()
+    dash_btn = next(b for b in at.button if "チャネル別ダッシュボード" in b.label)
+    dash_btn.click().run()
     assert not at.exception
     assert any("チャネル別" in t.value for t in at.title)
     assert at.session_state["selected_term_id"] == "D-2026A"
@@ -291,7 +292,8 @@ def test_ui_all_three_pages_with_real_dummy_data(tmp_path: Path):
     assert any("外的要因" in i.value for i in at.info)
 
     # ドリルダウンボタンで画面 2 へ遷移（D-2026A が選択状態になること）
-    at.button[0].click().run()
+    dash_btn = next(b for b in at.button if "チャネル別ダッシュボード" in b.label)
+    dash_btn.click().run()
     assert not at.exception
     assert any("チャネル別" in t.value for t in at.title)
     assert at.session_state["selected_term_id"] == "D-2026A"
