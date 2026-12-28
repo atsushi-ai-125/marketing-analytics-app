@@ -53,6 +53,7 @@ from src.ui.components.guides import (
     render_source_date_sync_notice,
 )
 from src.ui.components.shared_state import (
+    clear_shared_channels,
     clear_shared_term_state,
     compute_safe_out_of_period_bounds,
     get_shared_channels,
@@ -82,6 +83,7 @@ __all__ = [
     "BADGE_STYLES",
     "STATUS_BADGE_MAP",
     "clear_data_cache",
+    "clear_shared_channels",
     "clear_shared_term_state",
     "compute_safe_out_of_period_bounds",
     "fmt_float",

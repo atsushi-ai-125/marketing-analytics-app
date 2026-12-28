@@ -10,9 +10,13 @@ import streamlit as st
 
 from src.db.schema import init_db
 from src.ui.components import (
+    clear_shared_channels,
     get_active_db_path,
     inject_custom_css,
     load_sidebar_context_cached,
+    save_shared_channels,
+    save_shared_date_range,
+    save_shared_include_out,
 )
 from src.ui.page_alerts import render_page_alerts
 from src.ui.page_comparison import render_page_comparison
@@ -73,11 +77,63 @@ def _on_select_manage_nav() -> None:
         st.session_state["active_page"] = chosen
 
 
-def _go_to_page(page_name: str, term_id: str | None = None) -> None:
+def _go_to_page(
+    page_name: str,
+    term_id: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    channels: list[str] | None = None,
+) -> None:
     st.session_state["pending_nav_page"] = page_name
     if term_id is not None:
-        st.session_state["selected_term_id"] = term_id
-        st.session_state["pending_term_id"] = term_id
+        tid = str(term_id)
+        st.session_state["selected_term_id"] = tid
+        st.session_state["pending_term_id"] = tid
+        if start_date and end_date:
+            save_shared_include_out(tid, False)
+            save_shared_date_range(tid, False, str(start_date), str(end_date))
+            for wk in (
+                f"include_out_{tid}",
+                f"funnel_include_out_{tid}",
+                f"date_range_{tid}_False",
+                f"funnel_date_range_{tid}_False",
+            ):
+                st.session_state.pop(wk, None)
+        if channels is not None:
+            if channels:
+                save_shared_channels(tid, list(channels))
+                for wk in (f"channels_{tid}", f"funnel_channels_{tid}"):
+                    st.session_state.pop(wk, None)
+            else:
+                clear_shared_channels(tid)
+
+
+_INSIGHT_PAGE_KEY_MAP: dict[str, str] = {
+    "dashboard": PAGE_DASHBOARD,
+    "funnel": PAGE_FUNNEL,
+    "comparison": PAGE_COMPARISON,
+    "forecast": PAGE_FORECAST,
+    "alerts": PAGE_ALERTS,
+    "import": PAGE_IMPORT,
+}
+
+
+def _go_to_insight_target(
+    page_key: str,
+    term_id: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    channels: list[str] | None = None,
+) -> None:
+    """インサイト要約の推奨遷移ボタンから対象画面へ期間・チャネルを引き継いで移動する。"""
+    target_page = _INSIGHT_PAGE_KEY_MAP.get(page_key, PAGE_DASHBOARD)
+    _go_to_page(
+        target_page,
+        term_id=term_id,
+        start_date=start_date,
+        end_date=end_date,
+        channels=channels,
+    )
 
 
 def main() -> None:
@@ -161,6 +217,7 @@ def main() -> None:
             on_open_dashboard=lambda tid: _go_to_page(PAGE_DASHBOARD, term_id=tid),
             on_open_comparison=lambda tid: _go_to_page(PAGE_COMPARISON, term_id=tid),
             on_open_alerts=lambda: _go_to_page(PAGE_ALERTS),
+            on_navigate_insight=_go_to_insight_target,
         )
     elif active_page == PAGE_DASHBOARD:
         render_page_dashboard(

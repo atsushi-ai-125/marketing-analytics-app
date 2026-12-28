@@ -186,6 +186,17 @@ def save_shared_channels(term_id: str, selected_channels: list[str]) -> None:
     st.session_state["shared_channels"] = store
 
 
+def clear_shared_channels(term_id: str) -> None:
+    """該当 term_id の共有チャネル絞り込みと M-2/R-1 ウィジェット状態を削除し、全チャネル初期状態へ戻す。"""
+    tid = str(term_id)
+    if "shared_channels" in st.session_state and isinstance(st.session_state["shared_channels"], dict):
+        updated = dict(st.session_state["shared_channels"])
+        updated.pop(tid, None)
+        st.session_state["shared_channels"] = updated
+    for wk in (f"channels_{tid}", f"funnel_channels_{tid}"):
+        st.session_state.pop(wk, None)
+
+
 def get_shared_granularity() -> str:
     return str(st.session_state.get("shared_granularity", GRANULARITY_ROLLING_7D))
 

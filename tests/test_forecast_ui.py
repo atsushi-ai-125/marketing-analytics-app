@@ -79,8 +79,7 @@ def test_forecast_page_empty_db_and_linear_fallback(tmp_path: Path) -> None:
     at_lin.run()
     assert not at_lin.exception
     # 目標進捗一覧の「着地見込み【推定】」列を確認
-    assert len(at_lin.dataframe) >= 1
-    assert "着地見込み【推定】" in at_lin.dataframe[0].value.columns
+    assert any("着地見込み【推定】" in df.value.columns for df in at_lin.dataframe)
 
     at_lin.sidebar.radio(key="sidebar_nav_radio").set_value("🔮 着地予測").run()
     assert not at_lin.exception
@@ -117,8 +116,7 @@ def test_forecast_page_full_render_and_backtest_button(tmp_path: Path) -> None:
     at.run()
     assert not at.exception
     # M-3 目標進捗一覧の「着地見込み【推定】」列が描画されている
-    prog_df = at.dataframe[0].value
-    assert "着地見込み【推定】" in prog_df.columns
+    assert any("着地見込み【推定】" in df.value.columns for df in at.dataframe)
 
     # 着地予測ページへ遷移
     at.sidebar.radio(key="sidebar_nav_radio").set_value("🔮 着地予測").run()
