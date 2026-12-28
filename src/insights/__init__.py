@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+from src.insights.bedrock_client import (
+    TOOL_NAME,
+    build_insight_tool_config,
+    generate_insight_with_bedrock,
+)
 from src.insights.fact_pack import (
     build_fact_pack,
     build_overall_fact_pack,
@@ -28,6 +33,7 @@ from src.insights.models import (
     GENERATION_MODE_BEDROCK,
     GENERATION_MODE_TEMPLATE,
     InsightConfig,
+    InsightGenerationResult,
     NOVA_MICRO_MODEL_ID,
     OVERALL_SCOPE_KEY,
     RenderedAction,
@@ -61,6 +67,7 @@ __all__ = [
     "GENERATION_MODE_BEDROCK",
     "GENERATION_MODE_TEMPLATE",
     "InsightConfig",
+    "InsightGenerationResult",
     "NOVA_MICRO_MODEL_ID",
     "OVERALL_SCOPE_KEY",
     "RenderedAction",
@@ -72,13 +79,16 @@ __all__ = [
     "SEVERITY_INFO",
     "SEVERITY_OK",
     "SEVERITY_WARNING",
+    "TOOL_NAME",
     "VerificationIssue",
     "VerificationResult",
     "build_deterministic_payload",
     "build_fact_pack",
+    "build_insight_tool_config",
     "build_overall_fact_pack",
     "build_term_fact_pack",
     "expand_placeholders",
     "generate_deterministic_insight",
+    "generate_insight_with_bedrock",
     "verify_insight_payload",
 ]
