@@ -1,6 +1,13 @@
-"""O-2 インサイト要約 オフライン評価 CLI（決定論テンプレート・Bedrock モデル比較）。
+"""O-2 インサイト要約 CLI（バッチ生成 `generate` ＆ モデル比較評価 `evaluate`）。
 
 実行例:
+  # 既定（決定論インサイト生成）で全体＋全募集回を生成・SQLite 保存
+  python -m src.insights.cli generate --scope all
+
+  # 募集中のみドライラン（DB 未保存）
+  python -m src.insights.cli generate --active-only --dry-run
+
+  # Bedrock（任意オプトイン）比較評価
   python -m src.insights.cli evaluate --models us.amazon.nova-lite-v1:0 --runs 2 --output private/o2_eval_report_v2.md
 """
 
@@ -31,6 +38,11 @@ from src.insights.models import (
     InsightConfig,
     InsightGenerationResult,
     NOVA_MICRO_MODEL_ID,
+    VALID_ENGINES,
+)
+from src.insights.service import (
+    generate_batch_insights,
+    resolve_batch_scope,
 )
 
 __all__ = [
@@ -172,11 +184,33 @@ def _positive_int(val: str) -> int:
     return parsed
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    """O-2 CLI エントリポイント（evaluate サブコマンド）。"""
-    parser = argparse.ArgumentParser(description="O-2 LLM インサイト自動要約 CLI")
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="O-2 インサイト自動要約 CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    # 1) generate: バッチ生成・SQLite 保存
+    gen_p = sub.add_parser("generate", help="インサイト要約を生成し SQLite へ保存する（既定: deterministic）")
+    gen_p.add_argument("--db", default=str(DEFAULT_DB_PATH), help="SQLite DB パス")
+    gen_p.add_argument("--reference-date", default=None, help="基準日 YYYY-MM-DD（省略時は DB 最新日）")
+    gen_p.add_argument(
+        "--scope",
+        choices=("all", "overall", "terms"),
+        default=None,
+        help="生成対象スコープ（--term-id / --active-only 指定時は既定 terms、未指定時は既定 all）",
+    )
+    gen_p.add_argument("--term-id", action="append", default=None, help="特定募集回のみ生成する場合に指定（複数可）")
+    gen_p.add_argument("--active-only", action="store_true", help="基準日時点で募集中の講座のみ生成する")
+    gen_p.add_argument(
+        "--engine",
+        choices=VALID_ENGINES,
+        default=None,
+        help="生成エンジン（既定: deterministic。bedrock 指定時のみ AWS Bedrock を呼び出す）",
+    )
+    gen_p.add_argument("--model", default=None, help="Bedrock 使用時のモデル ID（省略時は環境変数または既定値）")
+    gen_p.add_argument("--alert-config", default=None, help="アラート設定 TOML パス（省略時は既定ファイル）")
+    gen_p.add_argument("--dry-run", action="store_true", help="DB へ保存せず生成・検証結果のみ表示する")
+
+    # 2) evaluate: 方式比較評価
     ev_p = sub.add_parser("evaluate", help="同一 Fact Pack に対する方式比較評価を実行する")
     ev_p.add_argument("--db", default=str(DEFAULT_DB_PATH), help="SQLite DB パス")
     ev_p.add_argument("--reference-date", default=None, help="基準日 YYYY-MM-DD（省略時は DB 最新日）")
@@ -196,8 +230,65 @@ def main(argv: Sequence[str] | None = None) -> int:
     ev_p.add_argument("--runs", type=_positive_int, default=1, help="各モデルあたりの実行回数（1以上の整数）")
     ev_p.add_argument("--no-template", action="store_true", help="決定論テンプレート比較を省略")
     ev_p.add_argument("--output", default=None, help="Markdown レポート保存先パス（.md / .markdown 必須、同名 .json も出力）")
+    return parser
 
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """O-2 CLI エントリポイント（generate / evaluate サブコマンド）。"""
+    parser = _build_parser()
     args = parser.parse_args(argv)
+
+    if args.command == "generate":
+        try:
+            resolved_scope = resolve_batch_scope(args.scope, args.term_id, args.active_only)
+            base_cfg = InsightConfig.from_env()
+        except ValueError as exc:
+            parser.error(str(exc))
+
+        cfg = InsightConfig(
+            region_name=base_cfg.region_name,
+            profile_name=base_cfg.profile_name,
+            model_id=args.model or base_cfg.model_id,
+            engine=args.engine or base_cfg.engine,
+            temperature=base_cfg.temperature,
+            max_tokens=base_cfg.max_tokens,
+            connect_timeout_sec=base_cfg.connect_timeout_sec,
+            read_timeout_sec=base_cfg.read_timeout_sec,
+            prompt_version=base_cfg.prompt_version,
+            config_version=base_cfg.config_version,
+            max_validation_retries=base_cfg.max_validation_retries,
+            max_transient_retries=base_cfg.max_transient_retries,
+        )
+        try:
+            run_results = generate_batch_insights(
+                args.db,
+                reference_date=args.reference_date,
+                scope=resolved_scope,
+                term_ids=args.term_id,
+                active_only=args.active_only,
+                engine=cfg.engine,
+                config=cfg,
+                alert_config_path=args.alert_config,
+                dry_run=args.dry_run,
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            parser.error(str(exc))
+
+        for item in run_results:
+            rec = item.record
+            ver = item.generation_result.verification
+            print(
+                f"[{rec.scope_type}:{rec.scope_key}] date={rec.reference_date} "
+                f"mode={rec.generation_mode} model={rec.model_id} sev={rec.severity} "
+                f"facts={ver.checked_fact_count} status={item.save_reason} latency={rec.latency_ms}ms"
+            )
+        stale_count = sum(1 for x in run_results if x.save_reason == "stale_source_generation")
+        print(
+            f"合計 {len(run_results)} 件処理しました"
+            f"（saved={sum(1 for x in run_results if x.saved)}, stale_skipped={stale_count}）。"
+        )
+        return 1 if stale_count > 0 else 0
+
     if args.command == "evaluate":
         try:
             resolved_scope = resolve_eval_scope(args.scope, args.term_id)
@@ -230,6 +321,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(md)
         return 0
+
     return 1
 
 

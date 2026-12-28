@@ -8,7 +8,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.db.repository.common import JST, UpsertStats, _count_existing_keys
+from src.db.repository.common import (
+    JST,
+    UpsertStats,
+    _count_existing_keys,
+    bump_source_generation_in_conn,
+)
 from src.db.schema import (
     DEFAULT_DB_PATH,
     get_connection,
@@ -57,6 +62,8 @@ def upsert_ga4_daily_in_conn(
         records,
     )
     total = len(records)
+    if total > 0:
+        bump_source_generation_in_conn(conn)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 
@@ -110,6 +117,8 @@ def upsert_ads_daily_in_conn(
         records,
     )
     total = len(records)
+    if total > 0:
+        bump_source_generation_in_conn(conn)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 
@@ -152,6 +161,8 @@ def upsert_applications_daily_in_conn(
         records,
     )
     total = len(records)
+    if total > 0:
+        bump_source_generation_in_conn(conn)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 

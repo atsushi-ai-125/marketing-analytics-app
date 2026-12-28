@@ -15,6 +15,24 @@ from src.db.schema import (
 JST = timezone(timedelta(hours=9))
 
 
+def bump_source_generation_in_conn(conn) -> None:
+    """分析元テーブルの実更新と同一トランザクションで単調増加世代カウンタを更新する。"""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS source_generation_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            generation INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO source_generation_state (id, generation) VALUES (1, 1)
+        ON CONFLICT(id) DO UPDATE SET generation = generation + 1
+        """
+    )
+
+
 @dataclass(frozen=True)
 class UpsertStats:
     """UPSERT 実行結果の件数サマリー。"""
