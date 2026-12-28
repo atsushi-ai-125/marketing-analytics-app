@@ -114,6 +114,40 @@ CREATE INDEX IF NOT EXISTS idx_alert_history_ref_sev
 
 CREATE INDEX IF NOT EXISTS idx_alert_history_fp_date
     ON alert_history (fingerprint, reference_date);
+
+CREATE TABLE IF NOT EXISTS insight_summaries (
+    scope_type TEXT NOT NULL,
+    scope_key TEXT NOT NULL,
+    reference_date TEXT NOT NULL,
+    source_generation TEXT NOT NULL,
+    fact_pack_hash TEXT NOT NULL,
+    config_version TEXT NOT NULL,
+    prompt_version TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    generation_mode TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    summary_json TEXT NOT NULL,
+    rendered_json TEXT NOT NULL,
+    verification_json TEXT NOT NULL,
+    fact_pack_json TEXT NOT NULL,
+    latency_ms INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    fallback_reason TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (scope_type, scope_key, reference_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_insight_summaries_ref_scope
+    ON insight_summaries (reference_date, scope_type, scope_key);
+
+CREATE TABLE IF NOT EXISTS source_generation_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    generation INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT OR IGNORE INTO source_generation_state (id, generation) VALUES (1, 0);
 """
 
 

@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pandas as pd
 
-from src.db.repository.common import UpsertStats, _count_existing_keys
+from src.db.repository.common import (
+    UpsertStats,
+    _count_existing_keys,
+    bump_source_generation_in_conn,
+)
 from src.db.schema import (
     DEFAULT_DB_PATH,
     get_connection,
@@ -58,6 +62,8 @@ def upsert_course_master_in_conn(
         records,
     )
     total = len(records)
+    if total > 0:
+        bump_source_generation_in_conn(conn)
     return UpsertStats(total_rows=total, inserted_rows=total - existing, updated_rows=existing)
 
 
@@ -97,6 +103,7 @@ def insert_course_master_in_conn(
             int(record["ad_budget_jpy"]),
         ),
     )
+    bump_source_generation_in_conn(conn)
 
 
 def insert_course_master_record(
@@ -159,6 +166,8 @@ def update_course_master_in_conn(
             (course_name, course_id, term_id, course_name),
         )
         synced_others = max(int(sync_cur.rowcount), 0)
+    if updated:
+        bump_source_generation_in_conn(conn)
     return updated, synced_others
 
 
@@ -188,7 +197,10 @@ def delete_course_master_in_conn(
         "DELETE FROM course_master WHERE term_id = ?",
         (str(term_id),),
     )
-    return cur.rowcount > 0
+    deleted = cur.rowcount > 0
+    if deleted:
+        bump_source_generation_in_conn(conn)
+    return deleted
 
 
 def delete_course_master_record(

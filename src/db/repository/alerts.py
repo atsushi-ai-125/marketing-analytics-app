@@ -8,7 +8,7 @@ from typing import Iterable
 
 import pandas as pd
 
-from src.db.repository.common import JST
+from src.db.repository.common import JST, bump_source_generation_in_conn
 from src.db.schema import DEFAULT_DB_PATH, get_connection, get_write_transaction
 
 
@@ -97,6 +97,8 @@ def insert_alert_history_records_in_conn(
             ),
         )
         inserted_ids.append(int(cur.lastrowid))
+    if inserted_ids:
+        bump_source_generation_in_conn(conn)
     return inserted_ids
 
 
@@ -166,6 +168,8 @@ def update_alert_delivery_results(
                 (str(d_mode), str(d_status), d_err, int(row_id)),
             )
             updated += cur.rowcount
+        if updated > 0:
+            bump_source_generation_in_conn(conn)
     return updated
 
 
@@ -243,7 +247,10 @@ def update_alert_acknowledged(
             "UPDATE alert_history SET acknowledged = ? WHERE id = ?",
             (1 if acknowledged else 0, int(alert_id)),
         )
-        return cur.rowcount > 0
+        updated = cur.rowcount > 0
+        if updated:
+            bump_source_generation_in_conn(conn)
+        return updated
 
 
 def count_unacknowledged_alerts(

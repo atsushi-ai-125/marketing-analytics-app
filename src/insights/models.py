@@ -23,7 +23,13 @@ NOVA_MICRO_MODEL_ID = "us.amazon.nova-micro-v1:0"
 DETERMINISTIC_MODEL_ID = "deterministic_template"
 
 GENERATION_MODE_BEDROCK = "bedrock"
+GENERATION_MODE_DETERMINISTIC = "deterministic"
 GENERATION_MODE_TEMPLATE = "template_fallback"
+
+ENGINE_DETERMINISTIC = "deterministic"
+ENGINE_BEDROCK = "bedrock"
+VALID_ENGINES: tuple[str, ...] = (ENGINE_DETERMINISTIC, ENGINE_BEDROCK)
+DEFAULT_INSIGHT_ENGINE = ENGINE_DETERMINISTIC
 
 # 重要度レベル
 SEVERITY_DANGER = "danger"
@@ -112,6 +118,7 @@ class InsightConfig:
     region_name: str = DEFAULT_BEDROCK_REGION
     profile_name: str | None = None
     model_id: str = DEFAULT_BEDROCK_MODEL_ID
+    engine: str = DEFAULT_INSIGHT_ENGINE
     temperature: float = 0.0
     max_tokens: int = 1200
     connect_timeout_sec: int = 10
@@ -123,7 +130,7 @@ class InsightConfig:
 
     @classmethod
     def from_env(cls) -> InsightConfig:
-        """環境変数から設定を読み込む（未設定時は既定値を使用）。"""
+        """環境変数から設定を読み込む（未設定時は既定値を使用、既定エンジンは deterministic）。"""
         region = (
             os.environ.get("AWS_REGION")
             or os.environ.get("AWS_DEFAULT_REGION")
@@ -131,10 +138,16 @@ class InsightConfig:
         )
         profile = os.environ.get("AWS_PROFILE") or None
         model_id = os.environ.get("BEDROCK_INSIGHT_MODEL_ID") or DEFAULT_BEDROCK_MODEL_ID
+        raw_engine = (os.environ.get("INSIGHT_DEFAULT_ENGINE") or DEFAULT_INSIGHT_ENGINE).strip().lower()
+        if raw_engine not in VALID_ENGINES:
+            raise ValueError(
+                f"INSIGHT_DEFAULT_ENGINE は {VALID_ENGINES} のいずれかを指定してください（指定値: {raw_engine!r}）。"
+            )
         return cls(
             region_name=region,
             profile_name=profile,
             model_id=model_id,
+            engine=raw_engine,
         )
 
 
