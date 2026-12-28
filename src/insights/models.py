@@ -14,7 +14,7 @@ SCOPE_TERM = "term"
 OVERALL_SCOPE_KEY = "__overall__"
 
 CURRENT_CONFIG_VERSION = "o2-cfg-v1"
-CURRENT_PROMPT_VERSION = "o2-v1.0"
+CURRENT_PROMPT_VERSION = "o2-v2.0"
 
 # Bedrock 既定設定（PR 3 で利用）
 DEFAULT_BEDROCK_REGION = "us-east-1"
@@ -294,13 +294,14 @@ class VerificationIssue:
 
 @dataclass(frozen=True)
 class RenderedClaim:
-    """プレースホルダー展開済みの 1 主張（結論・要因候補・注力チャネル）。"""
+    """構造分離レンダリング済みの 1 主張（結論・要因候補・注力チャネル）。"""
 
     claim_id: str
     kind: str | None
     template_text: str
     rendered_text: str
     fact_ids: tuple[str, ...]
+    evidence_texts: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -309,12 +310,13 @@ class RenderedClaim:
             "template_text": self.template_text,
             "rendered_text": self.rendered_text,
             "fact_ids": list(self.fact_ids),
+            "evidence_texts": list(self.evidence_texts),
         }
 
 
 @dataclass(frozen=True)
 class RenderedAction:
-    """許可遷移リストと突合・展開済みの推奨アクション。"""
+    """許可遷移リストと突合・レンダリング済みの推奨アクション。"""
 
     transition_id: str
     page_key: str
@@ -326,6 +328,7 @@ class RenderedAction:
     reason_template: str
     reason_text: str
     fact_ids: tuple[str, ...]
+    evidence_texts: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -339,6 +342,7 @@ class RenderedAction:
             "reason_template": self.reason_template,
             "reason_text": self.reason_text,
             "fact_ids": list(self.fact_ids),
+            "evidence_texts": list(self.evidence_texts),
         }
 
 
@@ -374,6 +378,8 @@ class VerificationResult:
     must_mention_coverage: float
     must_mention_total: int = 0
     must_mention_hit: int = 0
+    priority1_must_total: int = 0
+    priority1_must_hit: int = 0
     rendered: RenderedInsight | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -386,6 +392,8 @@ class VerificationResult:
             "must_mention_coverage": self.must_mention_coverage,
             "must_mention_total": self.must_mention_total,
             "must_mention_hit": self.must_mention_hit,
+            "priority1_must_total": self.priority1_must_total,
+            "priority1_must_hit": self.priority1_must_hit,
         }
 
     def to_retry_feedback(self) -> str:
@@ -411,10 +419,15 @@ class InsightGenerationResult:
     latency_ms: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    first_attempt_latency_ms: int = 0
+    first_attempt_input_tokens: int = 0
+    first_attempt_output_tokens: int = 0
     retry_count: int = 0
     transient_retry_count: int = 0
     first_pass_succeeded: bool = False
     fallback_reason: str | None = None
+    first_attempt_payload: dict[str, Any] | None = None
+    first_attempt_verification: VerificationResult | None = None
     llm_payload: dict[str, Any] | None = None
     llm_verification: VerificationResult | None = None
 
