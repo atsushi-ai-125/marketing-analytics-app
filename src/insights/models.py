@@ -394,3 +394,31 @@ class VerificationResult:
             return ""
         lines = [f"- [{e.code}] ({e.field_path}) {e.message}" for e in self.errors]
         return "以下の検証エラーをすべて修正し、emit_marketing_insight ツールを再出力してください:\n" + "\n".join(lines)
+
+
+@dataclass(frozen=True)
+class InsightGenerationResult:
+    """1 回のインサイト要約生成結果（Bedrock 生成または決定論テンプレートフォールバック）。"""
+
+    fact_pack: FactPack
+    summary_payload: dict[str, Any]
+    verification: VerificationResult
+    generation_mode: str
+    model_id: str
+    requested_model_id: str
+    prompt_version: str
+    config_version: str
+    latency_ms: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    retry_count: int = 0
+    transient_retry_count: int = 0
+    first_pass_succeeded: bool = False
+    fallback_reason: str | None = None
+    llm_payload: dict[str, Any] | None = None
+    llm_verification: VerificationResult | None = None
+
+    @property
+    def llm_passed(self) -> bool:
+        """テンプレート移行を除き、LLM 出力として Verifier を通過したかを返す。"""
+        return self.generation_mode == GENERATION_MODE_BEDROCK and self.verification.passed
