@@ -48,6 +48,15 @@ data/
 *.sqlite3
 .streamlit/secrets.toml
 
+# Terraform（O-5 デプロイ時の機密変数・state・plan・プラグイン）
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+!*.tfvars.example
+backend.hcl
+
 # ログ・一時ファイル
 *.log
 logs/
